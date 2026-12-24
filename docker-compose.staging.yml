@@ -1,0 +1,122 @@
+# Isolated test site. Run from a separate checkout/directory, never from the
+# production directory: volumes, database, images, cookies and host port differ.
+name: autopost-stage
+
+x-backend: &backend
+  image: autopost-stage-backend:latest
+  env_file:
+    - ./.env
+  environment: &backend-env
+    DATABASE_URL: postgresql://${STAGE_DB_USER:-autopost_stage}:${STAGE_DB_PASSWORD:?Set STAGE_DB_PASSWORD in .env}@postgres:5432/${STAGE_DB_NAME:-autopost_stage}
+    STORAGE_PATH: /data/storage
+    MAX_IMPORT_MB: ${MAX_IMPORT_MB:-3000}
+    MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-7000}
+    IMPORT_CONCURRENCY: ${IMPORT_CONCURRENCY:-1}
+    LOG_DIR: /var/log/app
+    POSTING_ENABLED: ${STAGE_POSTING_ENABLED:-false}
+    WARMUP_ACTIVITY_ENABLED: ${STAGE_WARMUP_ENABLED:-false}
+    MONITORING_ENABLED: ${STAGE_MONITORING_ENABLED:-false}
+    COOKIE_NAME: autopost_stage_session
+    COOKIE_SECURE: "true"
+    TELEGRAM_BOT_TOKEN: ${STAGE_TELEGRAM_BOT_TOKEN:-}
+    POSTMYPOST_TOKEN: ${STAGE_POSTMYPOST_TOKEN:-}
+  volumes:
+    - ./backend/app:/app/app:ro
+    - ./backend/app/alembic/versions:/app/app/alembic/versions:ro
+    - stage_storage:/data/storage
+    - stage_logs:/var/log/app
+    - stage_models:/data/models
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "2"
+  depends_on:
+    postgres:
+      condition: service_healthy
+  restart: unless-stopped
+
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: ${STAGE_DB_USER:-autopost_stage}
+      POSTGRES_PASSWORD: ${STAGE_DB_PASSWORD:?Set STAGE_DB_PASSWORD in .env}
+      POSTGRES_DB: ${STAGE_DB_NAME:-autopost_stage}
+    volumes:
+      - stage_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${STAGE_DB_USER:-autopost_stage} -d ${STAGE_DB_NAME:-autopost_stage}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  app:
+    <<: *backend
+    build:
+      context: ./backend
+    environment:
+      <<: *backend-env
+      ROLE: api
+      MANUAL_LOGIN_HOST: poster
+    command: >
+      sh -c "alembic upgrade head &&
+             uvicorn app.main:app --host 0.0.0.0 --port 8000"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8000/api/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      start_period: 40s
+      retries: 5
+
+  poster:
+    <<: *backend
+    cpus: 1.5
+    environment:
+      <<: *backend-env
+      ROLE: worker
+    command: ["python", "worker.py"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      app:
+        condition: service_healthy
+    shm_size: 1gb
+    stop_grace_period: 150s
+
+  mail:
+    <<: *backend
+    environment:
+      <<: *backend-env
+      ROLE: mail
+    command: ["python", "mail_worker.py"]
+    depends_on:
+      app:
+        condition: service_healthy
+    shm_size: 512mb
+    tmpfs:
+      - /tmp:size=512m,mode=1777
+    stop_grace_period: 30s
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_STAGE_BANNER: "1"
+        VITE_VMOS_ENABLED: "1"
+        VITE_MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-7000}
+        NGINX_CLIENT_MAX_BODY_SIZE: "7200m"
+    image: autopost-stage-frontend:latest
+    ports:
+      - "127.0.0.1:${STAGE_FRONTEND_PORT:-8091}:80"
+    depends_on:
+      app:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  stage_pgdata:
+  stage_storage:
+  stage_logs:
+  stage_models:

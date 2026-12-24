@@ -1,0 +1,483 @@
+# Селекторы площадок (ТЗ 3.4).
+#
+# Вёрстка Instagram меняется без предупреждения, поэтому селекторы вынесены
+# сюда: при поломке правится только этот файл, код не трогаем.
+#
+# Конвенция — несколько вариантов на каждый шаг, они пробуются по порядку:
+# сначала устойчивые (роль, aria-label, name), потом текстовые на двух языках.
+# Синтаксис — локаторы Playwright: строка с `//` считается XPath, остальное CSS.
+#
+
+instagram:
+  login:
+    # Проверено на живой вёрстке 29.08.2026: поля называются email/pass, а
+    # кнопка входа — это div[role=button], причём до заполнения полей она
+    # отключена (aria-disabled=true). Прежние имена оставлены первыми: их
+    # возвращали уже не раз.
+    username_input:
+      - "input[name='username']"
+      - "input[name='email']"
+      - "//input[@autocomplete='username webauthn']"
+      - "//input[@aria-label='Phone number, username, or email']"
+    password_input:
+      - "input[name='password']"
+      - "input[name='pass']"
+    # Экран «Продолжить как …»: показывается, когда площадка помнит аккаунт,
+    # но сессию сбросила. Формы на нём нет — сначала надо нажать кнопку,
+    # иначе вход выглядит пропавшей вёрсткой.
+    continue_as:
+      - "//button[starts-with(normalize-space(), 'Продолжить как')]"
+      - "//div[@role='button'][starts-with(normalize-space(), 'Продолжить как')]"
+      - "//button[starts-with(normalize-space(), 'Continue as')]"
+      - "//div[@role='button'][starts-with(normalize-space(), 'Continue as')]"
+      - "text=Использовать другой профиль"
+    submit:
+      - "button[type='submit']"
+      - "//button[normalize-space()='Log in' or normalize-space()='Войти']"
+      - "//div[@role='button'][normalize-space()='Log in' or normalize-space()='Войти']"
+    # Поле кода двухфакторной авторизации.
+    two_factor_input:
+      - "input[name='verificationCode']"
+      - "input[name='confirmation_code']"
+      - "input[autocomplete='one-time-code']"
+      - "//input[@aria-label='Security code']"
+      - "//input[@aria-label='Код подтверждения']"
+      - "//input[@inputmode='numeric' and @maxlength='6']"
+    two_factor_submit:
+      - "button[type='submit']"
+      - "//button[contains(., 'Confirm') or contains(., 'Verify') or contains(., 'Подтвердить')]"
+    # Признак успешного входа: доступна навигация ленты.
+    logged_in_marker:
+      - "//a[@href='/explore/']"
+      - "//*[@aria-label='New post' or @aria-label='Новая публикация']"
+      - "svg[aria-label='Home']"
+      - "//nav//a[@href='/']"
+    # Признак неверных кредов.
+    # Проверено 29.08.2026: контейнера #slfErrorAlert больше нет, текст
+    # приходит абзацем «Введены неверные данные для входа». Вариант с
+    # `contains(., ...)` устойчивее: он видит текст и во вложенных узлах.
+    error_marker:
+      - "#slfErrorAlert"
+      - "//*[contains(text(), 'incorrect') or contains(text(), 'неверн')]"
+      - "text=неверные данные для входа"
+      - "text=password was incorrect"
+    # Проверка личности, капча, чекпоинт — дальше автоматом не пройти.
+    challenge_marker:
+      - "//*[contains(text(), 'Help us confirm') or contains(text(), 'confirm it')]"
+      - "//*[contains(text(), 'Подтвердите, что это вы')]"
+      - "//*[contains(text(), 'Suspicious Login') or contains(text(), 'suspicious')]"
+      - "form[action*='challenge']"
+      - "//*[contains(@id, 'captcha') or contains(@class, 'captcha')]"
+    # Аккаунт отключён площадкой.
+    banned_marker:
+      - "//*[contains(text(), 'Your account has been disabled')]"
+      - "//*[contains(text(), 'аккаунт отключён') or contains(text(), 'аккаунт заблокирован')]"
+      - "//*[contains(text(), 'We suspended your account')]"
+
+  # Плашки и модалки, перекрывающие интерфейс: уведомления, «сохранить вход»,
+  # cookie-баннеры. Закрываются перед каждым важным шагом.
+  dismiss:
+    - "//button[normalize-space()='Not Now' or normalize-space()='Не сейчас']"
+    - "//div[@role='button'][normalize-space()='Not Now' or normalize-space()='Не сейчас']"
+    - "//button[normalize-space()='OK' or normalize-space()='Ок']"
+    - "//div[@role='button'][normalize-space()='OK' or normalize-space()='Ок']"
+    - "//button[contains(., 'Save Info') or contains(., 'Save info')]"
+    - "//button[contains(., 'Decline optional cookies')]"
+    - "//button[contains(., 'Allow all cookies')]"
+    - "//button[@aria-label='Close' or @aria-label='Закрыть']"
+
+  # Предупреждение о сборе данных (/accounts/scraping_warning/). Разметки
+  # интерфейса на нём нет, закрывается одной кнопкой, после чего лента
+  # возвращается — отдельного разбирательства не требует.
+  warning:
+    # Проверено на живой странице 31.08.2026: <button type="button">Закрыть</button>.
+    # Прежние догадки (Dismiss/Понятно/submit) не подходили ни по тексту, ни по
+    # типу — оставлены запасными на случай другой локали.
+    dismiss:
+      - "//button[normalize-space()='Закрыть' or normalize-space()='Close']"
+      - "//div[@role='button'][normalize-space()='Закрыть' or normalize-space()='Close']"
+      - "//button[normalize-space()='Dismiss' or normalize-space()='Понятно']"
+      - "//div[@role='button'][normalize-space()='Dismiss' or normalize-space()='Понятно']"
+      - "//button[normalize-space()='OK' or normalize-space()='Ок' or normalize-space()='Продолжить']"
+      - "form[action*='scraping_warning'] button[type='submit']"
+      # Последний рубеж: на этой странице кнопка всего одна.
+      - "//button[@type='button' or @type='submit']"
+
+  create:
+    # Кнопка «+» в боковом меню.
+    # Проверено 31.08.2026: aria-label висит на <svg>, а обработчик — на
+    # предке-ссылке. Клик по самой иконке до React не доходит, поэтому первым
+    # идёт именно предок. Голый aria-label оставлен последним: он находит svg
+    # и годится разве что как признак, что кнопка на странице есть.
+    open_menu:
+      - "//*[@aria-label='New post' or @aria-label='Новая публикация']/ancestor::a[1]"
+      - "//*[@aria-label='New post' or @aria-label='Новая публикация']/ancestor::div[@role='button'][1]"
+      - "//a[contains(@href, '/create/')]"
+      - "//*[@aria-label='New post' or @aria-label='Новая публикация']"
+    # Пункт «Post» в выпавшем меню. Reel в этом меню ведёт на просмотр,
+    # а не на создание, поэтому нужен именно Post: mp4 всё равно станет рилсом.
+    post_item:
+      - "//span[normalize-space()='Post' or normalize-space()='Публикация']/ancestor::a"
+      - "//span[normalize-space()='Post' or normalize-space()='Публикация']/ancestor::div[@role='button']"
+      - "//a[contains(@href, '/create/style')]"
+    # Модальное окно создания. Все шаги ниже ищутся ТОЛЬКО внутри него,
+    # иначе кликаем по ленте позади модалки.
+    dialog:
+      - "div[role='dialog']"
+    file_input:
+      - "input[type='file']"
+    # Выбор типа контента ВНУТРИ модалки: «Post / Story / Reel / Live».
+    # Это отдельный шаг после пункта бокового меню, и его легко пропустить —
+    # диалог без него просто идёт дальше как обычная публикация. Так и вышло
+    # при переносе с insta_auto_men: там Reel выбирался явно, здесь шаг
+    # потерялся, и mp4 уходил видео-постом, который площадка лишь показывает
+    # в рилсах.
+    content_type_reel:
+      - "//div[@role='dialog']//*[normalize-space()='Reel' or normalize-space()='Рилс' or normalize-space()='Reels']/ancestor-or-self::*[self::button or @role='button' or self::a][1]"
+    # Откат: в части сборок карусели типов нет вовсе, и mp4 обрабатывает
+    # обычная публикация.
+    content_type_post:
+      - "//div[@role='dialog']//*[normalize-space()='Post' or normalize-space()='Публикация']/ancestor-or-self::*[self::button or @role='button' or self::a][1]"
+    # Экран кадрирования. Панель соотношений скрыта за иконкой внизу слева,
+    # а по умолчанию площадка предлагает 1:1 — то есть у вертикального ролика
+    # срезаются верх и низ, ровно там, где живут бар и бегущая строка.
+    #
+    # Проверено на живой разметке 09.09.2026 (аккаунт narezushki, русский
+    # интерфейс). До этого здесь стоял только английский `aria-label='Select
+    # crop'`, и он не совпадал НИКОГДА: панель не раскрывалась, кнопка
+    # «Оригинал» внутри неё не появлялась, и площадка резала ролик до
+    # квадрата. Из восемнадцати постов narezkino_ девять ушли как 720x720.
+    #
+    # Прежняя «починка» от 31.08 проверялась на макете tests/fake_instagram.py,
+    # то есть на нашем же представлении о разметке. Урок: макет подтверждает
+    # только то, что код делает задуманное, но не то, что задумано верно.
+    aspect_button:
+      - "//div[@role='dialog']//div[@role='button'][.//*[@aria-label='Выбрать размер и обрезать']]"
+      - "//div[@role='dialog']//button[.//*[@aria-label='Выбрать размер и обрезать']]"
+      - "//div[@role='dialog']//div[@role='button'][.//*[@aria-label='Select crop' or @aria-label='Crop']]"
+      - "//div[@role='dialog']//*[@aria-label='Select crop' or @aria-label='Crop']"
+    # Модалка «ваше видео опубликуется как Reels». Встаёт поверх экрана
+    # создания, и пока она на месте, под ней ничего не нажать.
+    #
+    # Ищем ТОЛЬКО кнопку «OK» внутри диалога — без предиката про текст
+    # «видео Reels», который стоял здесь до 15.09.2026 и не совпадал ни разу.
+    # Разбор живой страницы показал, почему: `_кнопки_панели` видит подпись
+    # «Подробнее о видео Reels» (это `innerText`, он расставляет пробелы по
+    # тому, как текст нарисован), а XPath сравнивает строковое значение узла —
+    # склейку текстовых детей подряд, без пробелов между ними. Площадка режет
+    # подпись на несколько узлов, и для XPath она выглядит иначе, чем для
+    # глаза. Искать по фразе тут нельзя в принципе.
+    #
+    # Подпись кнопки сравниваем через `translate`: русское «ОК» набрано
+    # кириллицей (U+041E, U+041A), английское — латиницей, а в журнале они
+    # неотличимы. Последние два варианта — на случай, когда подпись лежит во
+    # вложенном span: тогда `normalize-space()` по самой кнопке прихватывает
+    # текст соседей и точное сравнение промахивается.
+    #
+    # Общий разборщик плашек (`_dismiss_dialogs`) для этого по-прежнему не
+    # годится: он кликает и «Закрыть», а это отменило бы всю публикацию.
+    reels_notice_ok:
+      - "//div[@role='dialog']//div[@role='button'][translate(normalize-space(), 'ОКок', 'OKok')='OK' or translate(normalize-space(), 'ОКок', 'OKok')='Ok']"
+      - "//div[@role='dialog']//button[translate(normalize-space(), 'ОКок', 'OKok')='OK' or translate(normalize-space(), 'ОКок', 'OKok')='Ok']"
+      - "//div[@role='dialog']//span[translate(normalize-space(), 'ОКок', 'OKok')='OK' or translate(normalize-space(), 'ОКок', 'OKok')='Ok']/ancestor::*[@role='button'][1]"
+      - "//div[@role='dialog']//span[translate(normalize-space(), 'ОКок', 'OKok')='OK' or translate(normalize-space(), 'ОКок', 'OKok')='Ok']/ancestor::button[1]"
+    aspect_original:
+      # Точное совпадение по всей кнопке — самый узкий вариант, идёт первым.
+      - "//div[@role='dialog']//div[@role='button'][normalize-space()='Оригинал']"
+      - "//div[@role='dialog']//div[@role='button'][normalize-space()='Original']"
+      # Подпись часто лежит во вложенном span рядом с иконкой. Тогда
+      # `normalize-space()` по самой кнопке возвращает и текст иконки, и
+      # точное сравнение промахивается — 13.09.2026 публикация встала именно
+      # на этом. Ищем подпись и поднимаемся к ближайшей кнопке.
+      - "//div[@role='dialog']//span[normalize-space()='Оригинал']/ancestor::*[@role='button'][1]"
+      - "//div[@role='dialog']//span[normalize-space()='Original']/ancestor::*[@role='button'][1]"
+      - "//div[@role='dialog']//*[@aria-label='Оригинал' or @aria-label='Original']"
+      # Последний рубеж: кнопка, внутри которой встречается слово. Шире всех,
+      # поэтому строго в конце — иначе поймала бы контейнер всей панели.
+      - "//div[@role='dialog']//div[@role='button'][contains(normalize-space(), 'Оригинал')]"
+      - "//div[@role='dialog']//div[@role='button'][contains(normalize-space(), 'Original')]"
+      - "//div[@role='dialog']//div[@role='button'][normalize-space()='9:16']"
+      - "//div[@role='dialog']//*[normalize-space()='Original' or normalize-space()='Оригинал' or normalize-space()='9:16']/ancestor-or-self::*[@role='button'][1]"
+    next_button:
+      - "//div[@role='dialog']//button[normalize-space()='Next' or normalize-space()='Далее']"
+      - "//div[@role='dialog']//div[@role='button'][normalize-space()='Next' or normalize-space()='Далее']"
+    caption_field:
+      - "//div[@role='dialog']//div[@contenteditable='true' and @role='textbox']"
+      - "//div[@role='dialog']//div[@contenteditable='true'][@aria-label]"
+      - "//div[@role='dialog']//textarea"
+    share_button:
+      - "//div[@role='dialog']//div[@role='button'][normalize-space()='Share' or normalize-space()='Поделиться']"
+      - "//div[@role='dialog']//button[normalize-space()='Share' or normalize-space()='Поделиться']"
+      - "//div[@role='dialog']//div[@role='button'][normalize-space()='Post' or normalize-space()='Опубликовать']"
+    # Подтверждение публикации.
+    success_marker:
+      - "//*[contains(text(), 'has been shared') or contains(text(), 'Reel shared')]"
+      - "//*[contains(text(), 'Your post has been shared')]"
+      - "//*[contains(text(), 'опубликован')]"
+    # Площадка отклонила файл.
+    # Проверено 31.08.2026: отказ в файле приходит текстом «Не удалось
+    # загрузить видео. Браузер не смог считать этот видеофайл». Без этих
+    # вариантов отказ выглядел ожиданием и заканчивался ложным таймаутом.
+    rejected_marker:
+      - "//*[contains(text(), \"couldn't be posted\") or contains(text(), 'not be posted')]"
+      - "//*[contains(text(), 'Something went wrong')]"
+      - "//*[contains(text(), 'Не удалось опубликовать')]"
+      - "text=Не удалось загрузить видео"
+      - "text=не смог считать этот видеофайл"
+      - "text=Выбрать другие файлы"
+      - "text=couldn't be uploaded"
+
+  # Прогрев: единственное действие над чужим контентом — лайк.
+  # Селекторы не проверены на живой разметке; первый же сеанс покажет, и
+  # тогда эту оговорку снять. Порядок: сначала по aria-label (он есть и
+  # переводится предсказуемо), потом по svg внутри кнопки.
+  engage:
+    like:
+      - "//section//*[@aria-label='Нравится' or @aria-label='Like']/ancestor-or-self::*[self::button or @role='button'][1]"
+      - "//*[@aria-label='Нравится' or @aria-label='Like']/ancestor::button[1]"
+      - "//article//*[@aria-label='Нравится' or @aria-label='Like']"
+    # Признак, что лайк уже стоит: кнопка меняет подпись.
+    liked:
+      - "//*[@aria-label='Убрать «Нравится»' or @aria-label='Unlike']"
+
+  profile:
+    # Ссылка на свежую публикацию — по ней восстанавливаем результат,
+    # если интерфейс завис, а пост на самом деле ушёл.
+    post_link:
+      - "//a[contains(@href, '/reel/')]"
+      - "//a[contains(@href, '/p/')]"
+    # Счётчик подписчиков в шапке профиля (ТЗ 4.1).
+    followers:
+      - "//a[contains(@href, '/followers')]//span[@title]"
+      - "//a[contains(@href, '/followers')]//span"
+      - "//li[contains(., 'followers') or contains(., 'подписчик')]//span"
+      - "//header//ul/li[2]//span"
+    # Профиль недоступен: удалён, скрыт или площадка не отдаёт страницу.
+    unavailable_marker:
+      - "//*[contains(text(), 'not available')]"
+      - "//*[contains(text(), 'Страница недоступна')]"
+      - "//*[contains(text(), 'Sorry, this page')]"
+
+  # Метрики опубликованного ролика (ТЗ 4.1 — пассивный сигнал по охвату).
+  # Сетка рилсов профиля: единственное место, где Instagram показывает
+  # просмотры. На странице ролика их нет вовсе — проверено 02.09.2026.
+  reels_grid:
+    tile:
+      - "//a[contains(@href, '/reel/')]"
+    views_icon:
+      - "Значок числа просмотров"
+      - "View count icon"
+      - "Просмотры"
+      - "Views"
+
+  post_stats:
+    # Иконка, по которой опознаётся секция со счётчиками. Числа внутри идут
+    # по порядку: лайки, комментарии, репосты — отдельных меток у них нет.
+    # Метки иконок в полосе действий под роликом. По ним опознаём и саму
+    # полосу, и то, к какому счётчику относится следующее за иконкой число.
+    counters_like:
+      - "Нравится"
+      - "Не нравится"
+      - "Like"
+      - "Unlike"
+      - "Убрать отметку"
+    counters_comment:
+      - "Комментировать"
+      - "Комментарий"
+      - "Comment"
+    counters_share:
+      - "Поделиться публикацией"
+      - "Сделать репост"
+      - "Поделиться"
+      - "Отправить"
+      - "Share Post"
+      - "Share"
+    views:
+      - "//*[@aria-label='View count']"
+      - "//span[contains(text(), ' views') or contains(text(), 'просмотр')]"
+    likes:
+      - "//*[@aria-label='Like count']"
+      - "//a[contains(@href, '/liked_by/')]//span"
+      - "//section//span[contains(text(), ' likes') or contains(text(), 'отметк')]"
+    comments:
+      - "//*[@aria-label='Comment count']"
+      - "//a[contains(@href, '/comments/')]//span"
+
+tiktok:
+  # Проверено на живой вёрстке 08.09.2026: TikTok Studio, интерфейс русский,
+  # аккаунт brooksivy17. Снимки и дамп — tools/tiktok-upload-2/.
+  #
+  # Формы входа здесь нет намеренно. Вход из браузера под управлением
+  # Playwright площадка заворачивает: 08.09.2026 перебрали десктопный и
+  # мобильный отпечатки, чистый профиль, три прокси, пароль и QR-код — отказ
+  # каждый раз, при живом аккаунте в обычном браузере и в приложении. К тому
+  # же выводу пришли авторы wkaisertexas/tiktok-uploader. Публикатор работает
+  # ТОЛЬКО на куках, перенесённых из обычного браузера
+  # (tools/import_tiktok_session.py), и страницу входа не открывает.
+  #
+  # Главная опора — атрибуты `data-e2e`. На первом экране их всего два, зато
+  # после выбора файла появляются на каждом блоке формы, и это устойчивее
+  # подписей: интерфейс отдаётся на языке аккаунта.
+
+  urls:
+    main: "https://www.tiktok.com/"
+    # Прямой адрес формы «почта или имя пользователя». Открываем её, а не
+    # общий /login: там сначала выбор способа (QR, телефон, почта, Google), и
+    # до полей человеку три клика. Ручной вход и так неудобен в окне VNC.
+    login: "https://www.tiktok.com/login/phone-or-email/email"
+    # Все три адреса ведут на /tiktokstudio/upload. Перебор оставлен как
+    # страховка от смены маршрута; ждать при этом надо ПОЛЕ, а не время —
+    # на холодную студия успевает отрисовать только оболочку, и фиксированная
+    # пауза в 6 секунд давала ложное «формы нет».
+    upload:
+      - "https://www.tiktok.com/tiktokstudio/upload?lang=ru-RU"
+      - "https://www.tiktok.com/creator-center/upload?lang=ru-RU"
+      - "https://www.tiktok.com/creator-center/upload?lang=en"
+
+  # Плоский список, как у instagram: его перебирает готовый
+  # `_dismiss_dialogs()`. Сюда попадает ТОЛЬКО безопасное — то, что закрывает
+  # окно и ничего не меняет в аккаунте.
+  #
+  # Первым идёт «Отмена» модалки «Включить автоматическую проверку контента?».
+  # Она всплывает после выбора файла и перекрывает форму: не закрыв её, клик
+  # по кнопке публикации уходит в затемнение. Кнопку «Включить» в список не
+  # добавляем ни при каких условиях — она меняет настройки аккаунта.
+  # Поля формы входа. Заполняем их сами — набирать пароль в окне VNC мучение.
+  # Кнопку «Войти» и капчу оставляем человеку: полностью машинный вход TikTok
+  # заворачивает, это проверено 08.09.2026 на трёх прокси и двух отпечатках.
+  login:
+    username_input:
+      - "input[name='username']"
+      - "//input[@placeholder='Эл. адрес или имя пользователя']"
+      - "//input[@placeholder='Email or username']"
+      - "//input[@type='text' and @autocomplete='username']"
+    password_input:
+      - "input[type='password']"
+      - "//input[@placeholder='Пароль']"
+      - "//input[@placeholder='Password']"
+
+  dismiss:
+    - "//button[normalize-space()='Отмена']"
+    - "//button[normalize-space()='Cancel']"
+    - "//button[normalize-space()='Понятно']"
+    - "//button[normalize-space()='Got it']"
+    - "//button[./div[normalize-space()='Not now']]"
+    - "tiktok-cookie-banner div.button-wrapper button:nth-child(1)"
+    - "//tiktok-cookie-banner//button[contains(., 'Decline') or contains(., 'Отклонить')]"
+
+  # Затемнение модального окна. Пока оно на странице, клики уходят в него, а
+  # не в форму: Playwright сообщает «subtree intercepts pointer events».
+  # Именно так 08.09.2026 сорвалась вторая публикация — модалка «Включить
+  # автоматическую проверку контента?» всплыла ПОСЛЕ того, как отработал
+  # разовый `_dismiss_dialogs`, и перехватила клик по полю подписи.
+  # Второе затемнение — обучающий тур react-joyride. Он показывается только
+  # на свежих аккаунтах, поэтому на brooksivy17 мы его не встретили, а на
+  # 5x4esxblgdtioputs (09.09.2026) он перехватил клик по полю подписи: фокус
+  # не вставал, Ctrl+A уходил в страницу, очистка молча не срабатывала.
+  # Закрывается кнопкой «Понятно», которая в списке `dismiss` уже есть.
+  overlay:
+    - ".TUXModal-overlay"
+    - ".react-joyride__overlay"
+    - "#react-joyride-portal [data-test-id='overlay']"
+    - "[data-transition-status='open'][class*='overlay']"
+
+  create:
+    # Первый экран. Поле скрыто за кнопкой, но существует в разметке — кладём
+    # файл прямо в него, диалог операционной системы не открывается.
+    file_input:
+      - "input[type='file'][accept*='video']"
+      - "input[type='file']"
+    select_video_button:
+      - "[data-e2e='select_video_button']"
+    # Второй экран появляется только после того, как файл принят.
+    upload_status:
+      - "[data-e2e='upload_status_container']"
+    # Подпись — contenteditable, а не input. Площадка сама подставляет туда
+    # имя файла, поэтому перед вводом содержимое надо очистить.
+    caption_field:
+      - "//div[@data-e2e='caption_container']//div[@contenteditable='true']"
+      - "//div[@contenteditable='true']"
+    # Приватность. По умолчанию уже «Все», но проверять стоит: аккаунт мог
+    # быть переведён в закрытый.
+    visibility:
+      - "[data-e2e='video_visibility_container']"
+    visibility_public:
+      - "//*[normalize-space()='Все' or normalize-space()='Public' or normalize-space()='Everyone']"
+    cover:
+      - "[data-e2e='cover_container']"
+    schedule:
+      - "[data-e2e='schedule_container']"
+    post_button:
+      - "[data-e2e='post_video_button']"
+      - "//button[normalize-space()='Опубликовать']"
+    draft_button:
+      - "[data-e2e='save_draft_button']"
+    discard_button:
+      - "[data-e2e='discard_post_button']"
+    # ОГОВОРКА: два признака ниже на живой вёрстке НЕ проверены — до
+    # публикации мы не доходили, разведчик кнопку не нажимает. Проверить
+    # первой боевой выкладкой и тогда снять эту пометку.
+    success_marker:
+      - "//*[contains(text(), 'Видео опубликовано') or contains(text(), 'опубликовано')]"
+      - "//*[contains(text(), 'Your video has been uploaded')]"
+      - "//*[contains(text(), 'Video published')]"
+    rejected_marker:
+      - "//*[contains(text(), 'Не удалось') or contains(text(), 'Ошибка')]"
+      - "//*[contains(text(), 'Something went wrong')]"
+      - "//*[contains(text(), 'Upload failed')]"
+
+  # Список публикаций в студии. Именно он подтверждает выкладку.
+  #
+  # Проверено 08.09.2026 на первой боевой публикации: интерфейс после нажатия
+  # «Опубликовать» никакого маркера успеха не показал, адрес страницы не
+  # сменился, а публичный профиль вернул собственную ошибку площадки
+  # («Что-то пошло не так»). При этом ролик ушёл. То есть подтверждать по
+  # интерфейсу формы нельзя — только по списку в студии.
+  content:
+    url: "https://www.tiktok.com/tiktokstudio/content"
+    # Строка списка. `data-tt` — внутренний атрибут студии, и он, в отличие
+    # от подписей, не зависит от языка аккаунта.
+    row:
+      - "[data-tt='components_PostInfoCell_FlexItem']"
+      - "[data-tt='VideoCover_index_VideoCoverContainer']"
+
+  # Лента для прогрева. Снято с живой страницы 21.09.2026 (Juliana.Kate3).
+  #
+  # Устроена она иначе, чем инстаграмная: это не список ссылок на ролики, а
+  # вертикальный пейджер — ролик играет сам, а к следующему переходят кнопкой.
+  # Поэтому у TikTok свой заход прогрева, см. `ПрогревTikTok`.
+  warmup:
+    feed: "https://www.tiktok.com/foryou"
+    # Сам плеер: по нему берётся длительность и досмотр.
+    video:
+      - "video"
+    # Переход к следующему ролику.
+    next:
+      - "[data-e2e='feed-navigation-next']"
+      - "//button[@data-e2e='feed-navigation-next']"
+    # Лайк. У активного ролика иконка одна, но в разметке их несколько —
+    # берём ту, что внутри видимого контейнера ленты.
+    like:
+      - "[data-e2e='recommend-list-item-container']:visible [data-e2e='like-icon']"
+      - "[data-e2e='like-icon']"
+
+  profile:
+    # Профиль недоступен: удалён, переименован или забанен. Подпись площадки
+    # русская или английская — берём обе. Промах этого селектора стоит лишь
+    # предупреждения в журнале: статус аккаунта по нему не меняется.
+    unavailable_marker:
+      - "//*[contains(normalize-space(), 'Не удалось найти этот аккаунт')]"
+      - "//*[contains(normalize-space(), \"Couldn't find this account\")]"
+      - "//*[contains(normalize-space(), 'Couldn’t find this account')]"
+    # Счётчик подписчиков в шапке профиля. Промах даёт `followers = None`,
+    # а не отказ, поэтому запасных вариантов достаточно двух.
+    followers:
+      - "//strong[@data-e2e='followers-count']"
+      - "//*[@data-e2e='followers-count']"
+    # Ссылка на свежую публикацию. Ненадёжна: сетка профиля у TikTok часто
+    # не отрисовывается вовсе — 08.09.2026 отдавала «Что-то пошло не так» на
+    # четырёх попытках подряд. Поэтому используется только чтобы добыть адрес
+    # поста, а факт публикации подтверждается списком в студии.
+    latest_post:
+      - "//div[@data-e2e='user-post-item']//a"
+      - "//a[contains(@href, '/video/')]"

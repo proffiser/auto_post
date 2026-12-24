@@ -1,0 +1,35 @@
+{
+  "verified_at": "2026-12-10",
+  "units": "USD per million tokens",
+  "sources": [
+    "https://developers.openai.com/api/docs/models/gpt-4.1-mini",
+    "https://developers.openai.com/api/docs/models/gpt-audio-1.5",
+    "https://developers.openai.com/api/docs/guides/batch"
+  ],
+  "profiles": [
+    {
+      "model": "gpt-4.1-mini",
+      "input_price": "0.40",
+      "cached_input_price": "0.10",
+      "output_price": "1.60",
+      "audio_input_price": null,
+      "audio_output_price": null,
+      "batch_multiplier": "0.5"
+    },
+    {
+      "model": "gpt-audio-1.5",
+      "input_price": "2.50",
+      "cached_input_price": "2.50",
+      "output_price": "10.00",
+      "audio_input_price": "32.00",
+      "audio_output_price": "64.00",
+      "batch_multiplier": "1"
+    }
+  ],
+  "notes": [
+    "This configuration is not applied on application startup and never overwrites an administrator price profile.",
+    "No separate cached text-input rate is published on the audio model page. Its estimate conservatively uses the uncached text-input rate.",
+    "GPT-4.1 mini is marked deprecated by the provider. Existing model selection is retained pending a labelled replacement-model evaluation.",
+    "Actual provider charges can differ from token-based estimates. Missing usage is never treated as zero."
+  ]
+}

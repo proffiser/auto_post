@@ -1,0 +1,50 @@
+# --- Ядро API ---
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+pydantic==2.10.4
+pydantic-settings==2.7.1
+python-multipart==0.0.20
+email-validator==2.2.0
+
+# --- База ---
+sqlalchemy[asyncio]==2.0.36
+psycopg[binary]==3.2.3
+alembic==1.14.0
+
+# --- Безопасность (реюз crypto_helper из insta_auto_men) ---
+cryptography==44.0.0
+bcrypt==4.2.1
+pyjwt==2.10.1
+pyotp==2.9.0
+
+# --- Монтаж (Фаза 2) ---
+# ffmpeg/ffprobe ставятся отдельно: winget install Gyan.FFmpeg (Windows)
+# или apt-get install ffmpeg (образ Docker).
+edge-tts==7.2.8
+# Распознавание речи для субтитров. Нужен и для точных таймингов нашей
+# озвучки, и для расшифровки речи из загруженного ролика. Модель (~150 МБ для
+# base) скачивается при первом монтаже.
+faster-whisper==1.1.0
+# faster-whisper 1.1.0 импортирует requests; зависимость нужна в чистом образе.
+requests==2.32.3
+yt-dlp[default]==2026.12.12
+yt-dlp-ejs==0.9.0
+# PyAV 19 удалил metadata_errors из av.open, который вызывает faster-whisper 1.1.0.
+av==18.1.0
+
+# --- Постинг (Фаза 3) ---
+# Браузер ставится отдельно: python -m playwright install chromium
+playwright==1.49.1
+pyyaml==6.0.2
+
+# --- Планировщик и логи ---
+apscheduler==3.11.0
+loguru==0.7.3
+
+# --- Разработка ---
+pytest==8.3.4
+pytest-asyncio==0.25.0
+httpx==0.28.1
+Pillow==12.3.0
+zxing-cpp==3.1.1
+aiosqlite==0.20.0

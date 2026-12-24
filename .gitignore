@@ -1,0 +1,91 @@
+# Что не попадает в историю.
+#
+# Правило простое: в репозитории живёт только то, что написано человеком.
+# Всё, что можно получить обратно из кода, — не живёт: окружения, сборки,
+# кэши, скачанные модели. И отдельно — секреты: они не восстанавливаются, но
+# и в истории им не место, потому что история копируется и переезжает.
+
+# ── Секреты ─────────────────────────────────────────────────────────────────
+# В `.env` лежат пароль базы, ключ подписи токенов, ключ шифрования паролей
+# аккаунтов и токен Postmypost. Образец `.env.example` — наоборот, нужен:
+# по нему видно, какие настройки существуют.
+.env
+.env.local
+*.env
+!.env.example
+ДОСТУПЫ.local.md
+
+# ── Окружения и зависимости ─────────────────────────────────────────────────
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+node_modules/
+
+# ── Сборки ──────────────────────────────────────────────────────────────────
+dist/
+build/
+*.egg-info/
+
+# ── Данные, а не код ────────────────────────────────────────────────────────
+# Загруженные и смонтированные ролики, профили браузера, логи, дампы базы,
+# модели распознавания речи. Всё это наживается заново и весит гигабайты.
+backend/storage/
+backend/logs/
+logs/
+backup/*.sql
+backup/*.gz
+models/
+
+# ── Мелочь от среды ─────────────────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.log
+.pytest_cache/
+.ruff_cache/
+
+# Вывод сборки TypeScript: меняется при каждом `tsc` и в истории не нужен.
+frontend/tsconfig.tsbuildinfo
+
+# Private operational material and exports are not project source.
+.env.*
+!.env.example
+!*.env.example
+.stage-compare/
+pytest-tmp/
+*.tar.gz
+*.tgz
+*.zip
+*.7z
+*.dump
+*.sqlite
+*.sqlite3
+*.db
+*.out
+*.err
+*.jsonl
+*.pem
+*.key
+*.pfx
+*.p12
+*.tsbuildinfo
+di.png
+design/
+
+# Browser/tool runs may contain cookies, account identifiers and recordings.
+backend/tools/**
+!backend/tools/*.py
+!backend/tools/*.bat
+!backend/tools/.gitignore
+backend/tools/mail_browser_smoke.py
+
+# Keep a portable, reviewed context; private incident notes stay local.
+docs/context/*
+docs/patches/
+docs/screenshots/
+!docs/context/README.md
+!docs/context/autocreatives-visible-results-2026-12-25.md
+!docs/context/sports-recovery-continuation-2026-12-24.md
+!docs/context/search-cycle-defaults-2026-12-24.md

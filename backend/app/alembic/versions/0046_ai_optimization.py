@@ -1,0 +1,146 @@
+"""Add metered AI usage, scoped budgets, caches and persistent Batch jobs."""
+from alembic import op
+import sqlalchemy as sa
+from sqlalchemy.dialects import postgresql
+revision='0046'
+down_revision='0045'
+branch_labels=None
+depends_on=None
+JSON=sa.JSON().with_variant(postgresql.JSONB(),'postgresql')
+
+def upgrade():
+    op.create_table('ai_analysis_cache',
+        sa.Column('id',sa.Uuid(),primary_key=True,nullable=False),
+        sa.Column('owner_key',sa.String(64),nullable=False),
+        sa.Column('kind',sa.String(64),nullable=False),
+        sa.Column('cache_key',sa.String(64),nullable=False),
+        sa.Column('version',sa.String(120),nullable=False),
+        sa.Column('status',sa.String(20),nullable=False),
+        sa.Column('value_json',JSON,nullable=False),
+        sa.Column('request_id',sa.String(100),nullable=True),
+        sa.Column('created_at',sa.DateTime(timezone=True),nullable=False),
+        sa.Column('expires_at',sa.DateTime(timezone=True),nullable=True),
+        sa.UniqueConstraint('owner_key','kind','cache_key',name='uq_ai_cache_key'),
+    )
+    op.create_index('ix_ai_analysis_cache_kind','ai_analysis_cache',['kind'],unique=False)
+    op.create_table('ai_batch_jobs',
+        sa.Column('id',sa.Uuid(),primary_key=True,nullable=False),
+        sa.Column('environment',sa.String(24),nullable=False),
+        sa.Column('provider_batch_id',sa.String(160),nullable=True),
+        sa.Column('input_file_id',sa.String(160),nullable=True),
+        sa.Column('output_file_id',sa.String(160),nullable=True),
+        sa.Column('status',sa.String(32),nullable=False),
+        sa.Column('request_ids',JSON,nullable=False),
+        sa.Column('requests_json',JSON,nullable=False),
+        sa.Column('error_code',sa.String(80),nullable=True),
+        sa.Column('created_at',sa.DateTime(timezone=True),nullable=False),
+        sa.Column('updated_at',sa.DateTime(timezone=True),nullable=False),
+        sa.UniqueConstraint('provider_batch_id',name='uq_ai_batch_jobs_provider_batch_id'),
+    )
+    op.create_index('ix_ai_batch_jobs_environment','ai_batch_jobs',['environment'],unique=False)
+    op.create_index('ix_ai_batch_jobs_status','ai_batch_jobs',['status'],unique=False)
+    op.create_table('ai_budget_policies',
+        sa.Column('id',sa.Uuid(),primary_key=True,nullable=False),
+        sa.Column('environment',sa.String(24),nullable=False),
+        sa.Column('scope_key',sa.String(240),nullable=False),
+        sa.Column('user_id',sa.Uuid(),nullable=True),
+        sa.Column('flow_id',sa.Uuid(),nullable=True),
+        sa.Column('campaign_id',sa.Uuid(),nullable=True),
+        sa.Column('source_checksum',sa.String(64),nullable=True),
+        sa.Column('operation_type',sa.String(64),nullable=True),
+        sa.Column('model',sa.String(120),nullable=True),
+        sa.Column('daily_limit_usd',sa.Numeric(18,9),nullable=False),
+        sa.Column('daily_limit_requests',sa.Integer(),nullable=False),
+        sa.Column('source_limit_usd',sa.Numeric(18,9),nullable=True),
+        sa.Column('source_limit_requests',sa.Integer(),nullable=True),
+        sa.Column('enabled',sa.Boolean(),nullable=False),
+        sa.Column('updated_at',sa.DateTime(timezone=True),nullable=False),
+        sa.UniqueConstraint('environment','scope_key',name='uq_ai_budget_scope'),
+    )
+    op.create_index('ix_ai_budget_policies_environment','ai_budget_policies',['environment'],unique=False)
+    op.create_table('ai_circuit_breakers',
+        sa.Column('id',sa.Uuid(),primary_key=True,nullable=False),
+        sa.Column('environment',sa.String(24),nullable=False),
+        sa.Column('scope_key',sa.String(240),nullable=False),
+        sa.Column('status',sa.String(20),nullable=False),
+        sa.Column('reason',sa.String(80),nullable=True),
+        sa.Column('opened_at',sa.DateTime(timezone=True),nullable=True),
+        sa.Column('reset_at',sa.DateTime(timezone=True),nullable=True),
+        sa.UniqueConstraint('environment','scope_key',name='uq_ai_circuit_scope'),
+    )
+    op.create_index('ix_ai_circuit_breakers_environment','ai_circuit_breakers',['environment'],unique=False)
+    op.create_table('ai_price_profiles',
+        sa.Column('id',sa.Uuid(),primary_key=True,nullable=False),
+        sa.Column('provider',sa.String(40),nullable=False),
+        sa.Column('model',sa.String(120),nullable=False),
+        sa.Column('input_price',sa.Numeric(18,9),nullable=False),
+        sa.Column('cached_input_price',sa.Numeric(18,9),nullable=False),
+        sa.Column('output_price',sa.Numeric(18,9),nullable=False),
+        sa.Column('audio_input_price',sa.Numeric(18,9),nullable=True),
+        sa.Column('audio_output_price',sa.Numeric(18,9),nullable=True),
+        sa.Column('batch_multiplier',sa.Numeric(8,5),nullable=False),
+        sa.Column('effective_from',sa.DateTime(timezone=True),nullable=False),
+        sa.Column('effective_to',sa.DateTime(timezone=True),nullable=True),
+    )
+    op.create_index('ix_ai_price_profiles_model','ai_price_profiles',['model'],unique=False)
+    op.create_table('ai_usage_events',
+        sa.Column('id',sa.Uuid(),primary_key=True,nullable=False),
+        sa.Column('request_id',sa.String(100),nullable=False),
+        sa.Column('provider_request_id',sa.String(160),nullable=True),
+        sa.Column('previous_request_id',sa.String(100),nullable=True),
+        sa.Column('environment',sa.String(24),nullable=False),
+        sa.Column('openai_project_id',sa.String(120),nullable=False),
+        sa.Column('api_key_id_masked',sa.String(40),nullable=False),
+        sa.Column('user_id',sa.Uuid(),nullable=True),
+        sa.Column('flow_id',sa.Uuid(),nullable=True),
+        sa.Column('campaign_id',sa.Uuid(),nullable=True),
+        sa.Column('candidate_id',sa.Uuid(),nullable=True),
+        sa.Column('source_id',sa.Uuid(),nullable=True),
+        sa.Column('variant_id',sa.Uuid(),nullable=True),
+        sa.Column('source_checksum',sa.String(64),nullable=True),
+        sa.Column('operation_type',sa.String(64),nullable=False),
+        sa.Column('model',sa.String(120),nullable=False),
+        sa.Column('execution_mode',sa.String(16),nullable=False),
+        sa.Column('budget_bucket',sa.String(24),nullable=False),
+        sa.Column('request_hash',sa.String(64),nullable=False),
+        sa.Column('input_tokens',sa.Integer(),nullable=True),
+        sa.Column('cached_input_tokens',sa.Integer(),nullable=True),
+        sa.Column('output_tokens',sa.Integer(),nullable=True),
+        sa.Column('audio_input_tokens',sa.Integer(),nullable=True),
+        sa.Column('audio_output_tokens',sa.Integer(),nullable=True),
+        sa.Column('image_count',sa.Integer(),nullable=False),
+        sa.Column('image_detail',sa.String(16),nullable=True),
+        sa.Column('frame_count',sa.Integer(),nullable=False),
+        sa.Column('reserved_cost_usd',sa.Numeric(18,9),nullable=False),
+        sa.Column('estimated_cost_usd',sa.Numeric(18,9),nullable=True),
+        sa.Column('cache_hit',sa.Boolean(),nullable=False),
+        sa.Column('retry_reason',sa.String(64),nullable=True),
+        sa.Column('changed_parameters',JSON,nullable=False),
+        sa.Column('attempt_number',sa.Integer(),nullable=False),
+        sa.Column('started_at',sa.DateTime(timezone=True),nullable=False),
+        sa.Column('finished_at',sa.DateTime(timezone=True),nullable=True),
+        sa.Column('status',sa.String(32),nullable=False),
+        sa.Column('error_code',sa.String(80),nullable=True),
+        sa.UniqueConstraint('request_id',name='uq_ai_usage_events_request_id'),
+    )
+    op.create_index('ix_ai_usage_events_cache_hit','ai_usage_events',['cache_hit'],unique=False)
+    op.create_index('ix_ai_usage_events_campaign_id','ai_usage_events',['campaign_id'],unique=False)
+    op.create_index('ix_ai_usage_events_budget_bucket','ai_usage_events',['budget_bucket'],unique=False)
+    op.create_index('ix_ai_usage_events_environment','ai_usage_events',['environment'],unique=False)
+    op.create_index('ix_ai_usage_events_flow_id','ai_usage_events',['flow_id'],unique=False)
+    op.create_index('ix_ai_usage_events_operation_type','ai_usage_events',['operation_type'],unique=False)
+    op.create_index('ix_ai_usage_events_source_checksum','ai_usage_events',['source_checksum'],unique=False)
+    op.create_index('ix_ai_usage_events_started_at','ai_usage_events',['started_at'],unique=False)
+    op.create_index('ix_ai_usage_events_status','ai_usage_events',['status'],unique=False)
+    op.create_index('ix_ai_usage_events_user_id','ai_usage_events',['user_id'],unique=False)
+    op.create_index('ix_ai_usage_request_hash','ai_usage_events',['request_hash', 'started_at'],unique=False)
+    op.create_index('ix_ai_usage_scope_time','ai_usage_events',['environment', 'flow_id', 'started_at'],unique=False)
+
+def downgrade():
+    # Explicit downgrade only. Upgrade never rewrites existing media or jobs.
+    op.drop_table('ai_usage_events')
+    op.drop_table('ai_price_profiles')
+    op.drop_table('ai_circuit_breakers')
+    op.drop_table('ai_budget_policies')
+    op.drop_table('ai_batch_jobs')
+    op.drop_table('ai_analysis_cache')

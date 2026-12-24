@@ -1,0 +1,183 @@
+# Развёртывание MVP (ТЗ 7.2): пять сервисов.
+#
+#   postgres — база
+#   app      — FastAPI, отдаёт API
+#   poster   — монтаж, публикация и мониторинг (браузер и ffmpeg)
+#   frontend — nginx со статикой React и проксированием /api
+#   backup   — ежедневный pg_dump с хранением 14 дампов
+#
+# Обмен между app и poster идёт через базу: `app` записывает намерение
+# (проект на монтаж, публикация в расписание), `poster` его подбирает.
+# Брокер очередей (Redis + Celery) ТЗ откладывает в v2 — тогда сюда добавятся
+# сервисы `redis` и `worker`, а структура не переписывается.
+#
+# Перед первым запуском: cp backend/.env.example backend/.env и заполнить
+# SECRET_KEY и FERNET_KEY (python -m app.core.crypto).
+
+name: autopost
+
+x-backend: &backend
+  build:
+    context: ./backend
+  image: autopost-backend:latest
+  env_file:
+    - ./backend/.env
+  environment:
+    # Адреса внутри сети compose перебивают локальные значения из .env.
+    DATABASE_URL: postgresql://${POSTGRES_USER:-autoposter}:${POSTGRES_PASSWORD:-autoposter}@postgres:5432/${POSTGRES_DB:-autoposter}
+    STORAGE_PATH: /data/storage
+    LOG_DIR: /var/log/app
+  volumes:
+    - storage:/data/storage
+    - logs:/var/log/app
+    # Модель распознавания речи для субтитров — чтобы не качать её заново
+    # после каждого пересоздания контейнера.
+    - models:/data/models
+  # Логи контейнера не должны расти без предела: json-file по умолчанию пишет
+  # в один файл до заполнения диска.
+  logging:
+    driver: json-file
+    options:
+      max-size: "20m"
+      max-file: "3"
+  depends_on:
+    postgres:
+      condition: service_healthy
+  restart: unless-stopped
+
+services:
+  postgres:
+    image: postgres:16
+    container_name: autopost-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-autoposter}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-autoposter}
+      POSTGRES_DB: ${POSTGRES_DB:-autoposter}
+    ports:
+      # Только с самой машины: база наружу не смотрит никогда.
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-autoposter}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  app:
+    <<: *backend
+    container_name: autopost-app
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-autoposter}:${POSTGRES_PASSWORD:-autoposter}@postgres:5432/${POSTGRES_DB:-autoposter}
+      STORAGE_PATH: /data/storage
+      LOG_DIR: /var/log/app
+      ROLE: api
+      # Браузер ручного входа живёт у воркера — туда и пробрасываем VNC.
+      MANUAL_LOGIN_HOST: poster
+    # Миграции накатывает именно app и ровно один раз за запуск — иначе два
+    # процесса возьмутся за схему одновременно.
+    command: >
+      sh -c "alembic upgrade head &&
+             uvicorn app.main:app --host 0.0.0.0 --port 8000"
+    ports:
+      # Наружу ходит только frontend, он же проксирует /api. Прямой доступ к
+      # API снаружи не нужен — и не даём.
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8000/api/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      start_period: 40s
+      retries: 5
+
+  poster:
+    <<: *backend
+    container_name: autopost-poster
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-autoposter}:${POSTGRES_PASSWORD:-autoposter}@postgres:5432/${POSTGRES_DB:-autoposter}
+      STORAGE_PATH: /data/storage
+      LOG_DIR: /var/log/app
+      ROLE: worker
+    command: ["python", "worker.py"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      # Схему накатывает app — воркер ждёт, пока он поднимется.
+      app:
+        condition: service_healthy
+    # Chromium любит /dev/shm; стандартных 64 МБ ему не хватает и он падает
+    # на середине загрузки видео.
+    shm_size: 1gb
+    # Публикация не должна обрываться на полпути: даём воркеру время доработать.
+    stop_grace_period: 150s
+
+  mail:
+    <<: *backend
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-autoposter}:${POSTGRES_PASSWORD:-autoposter}@postgres:5432/${POSTGRES_DB:-autoposter}
+      STORAGE_PATH: /data/storage
+      LOG_DIR: /var/log/app
+      ROLE: mail
+    command: ["python", "mail_worker.py"]
+    depends_on:
+      app:
+        condition: service_healthy
+    shm_size: 512mb
+    tmpfs:
+      - /tmp:size=512m,mode=1777
+    stop_grace_period: 30s
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_VMOS_ONLY_PUBLISHING: ${VITE_VMOS_ONLY_PUBLISHING:-0}
+    image: autopost-frontend:latest
+    container_name: autopost-frontend
+    ports:
+      - "8080:80"
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
+    depends_on:
+      app:
+        condition: service_healthy
+    restart: unless-stopped
+
+  backup:
+    build:
+      context: ./backup
+    image: autopost-backup:latest
+    container_name: autopost-backup
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_USER: ${POSTGRES_USER:-autoposter}
+      POSTGRES_DB: ${POSTGRES_DB:-autoposter}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-autoposter}
+      BACKUP_KEEP: "14"
+    volumes:
+      - backups:/backups
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  storage:
+  logs:
+  models:
+  backups:
