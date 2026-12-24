@@ -279,9 +279,14 @@ class YouTubeProvider:
                                  if isinstance(item.get("id"), dict)))
         return await self.get_many([item for item in ids if isinstance(item, str) and _VIDEO_ID.fullmatch(item)])
 
-    async def search_ids(self,query,*,limit=25,language=None,region=None,published_after=None,video_license=None):
+    async def search_ids(self,query,*,limit=25,language=None,region=None,published_after=None,video_license=None,channel_id=None):
         if not query.strip() or not 1<=limit<=50:raise MiningProviderError('INVALID_SEARCH')
+        # Source channels are resolved when the flow is saved. An invalid
+        # restriction must never silently become an unrestricted search.
+        if channel_id is not None and (not isinstance(channel_id,str) or not re.fullmatch(r'UC[A-Za-z0-9_-]{22}',channel_id)):
+            raise MiningProviderError('INVALID_CHANNEL')
         params={'part':'snippet','type':'video','q':query.strip()[:500],'maxResults':limit,'order':'relevance'}
+        if channel_id is not None:params['channelId']=channel_id
         if language and language!='any':params['relevanceLanguage']=language
         if region:params['regionCode']=region
         if published_after:params['publishedAfter']=published_after.isoformat().replace('+00:00','Z')
