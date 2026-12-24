@@ -1,5 +1,5 @@
 """Stable strategy plans and public provider result caches; no flow/job timestamps in keys."""
-from datetime import datetime,timedelta,UTC
+from datetime import timedelta
 from sqlalchemy import select
 from app.db.models import utcnow
 from app.db.resource_models import ProviderSearchCache
@@ -8,11 +8,15 @@ from app.services.resource_policy import normalize_query
 from app.services.resource_ledger import utc
 
 
-def query_cache_key(query,*,language,region,freshness_hours,license_policy):
+def query_cache_key(query,*,language,region,freshness_hours,license_policy,channel_id=None):
     # Relative dates are bucketed; they must not change the cache every second.
     ttl=3*3600 if freshness_hours and freshness_hours<=48 else 12*3600 if freshness_hours and freshness_hours<=168 else 86400
-    key=digest({'provider':'youtube','query':normalize_query(query),'language':language,'region':region,
-        'freshnessHours':freshness_hours,'bucket':int(utcnow().timestamp()//ttl),'license':license_policy})
+    scope={'provider':'youtube','query':normalize_query(query),'language':language,'region':region,
+        'freshnessHours':freshness_hours,'bucket':int(utcnow().timestamp()//ttl),'license':license_policy}
+    # Keep safe global cache entries reusable for flows without a channel.
+    # A channel-scoped request must never share their identity.
+    if channel_id is not None:scope['channelId']=channel_id
+    key=digest(scope)
     return key,ttl
 
 
@@ -33,26 +37,18 @@ async def result_put(session,key,value,ttl):
 
 async def query_plan(session,flow,brief):
     from app.services.ai_cache import AnalysisCache
-    from app.services.creative_search import SearchQueryPlanner,brief_hash
-    from app.schemas.creative_search import SearchBrief,SearchQueryPlan
-    from app.db.auto_creative_models import CreativeSearchRun
-    from app.services.autopilot_config import state,strategy_hash,configuration
+    from app.services.creative_search import SearchQueryPlanner
+    from app.schemas.creative_search import SearchQueryPlan
+    from app.services.autopilot_config import strategy_hash,configuration
+    from app.services.resource_search_context import saved_search_feedback,search_context_fingerprint
     cfg=configuration(flow)
-    cache=AnalysisCache('query_plan','operation-query-plan-v1',owner=flow.user_id)
+    feedback=saved_search_feedback(flow)
+    cache=AnalysisCache('query_plan','operation-query-plan-v2',owner=flow.user_id)
     key={'strategy':strategy_hash(cfg),'provider':'youtube','language':brief.language,
-         'version':1,'feedback':state(flow).get('contentFeedback',[])[-30:]}
+         'version':2,'contextFingerprint':search_context_fingerprint(flow)}
     cached=await cache.get(key,validate=SearchQueryPlan.model_validate)
     if cached:return cached,True
-    # Import the last compatible saved plan once, rather than buying a new
-    # plan just because resource control was enabled or a worker restarted.
-    if not key['feedback']:
-        for previous in await session.scalars(select(CreativeSearchRun).where(CreativeSearchRun.creative_flow_id==flow.id,
-                CreativeSearchRun.created_at>=utcnow()-timedelta(hours=24)).order_by(CreativeSearchRun.created_at.desc()).limit(20)):
-            try:
-                old=SearchBrief.model_validate(previous.brief_json)
-                if brief_hash(old)!=brief_hash(brief.model_copy(update={'query_count':old.query_count})):continue
-                plan=SearchQueryPlan.model_validate(previous.plan_json)
-            except (ValueError,TypeError):continue
-            await cache.put(key,plan.model_dump(),ttl_seconds=86400);return plan,True
-    plan=await SearchQueryPlanner().plan(brief,owner=flow.user_id,flow_id=flow.id,feedback=key['feedback'])
+    # Pre-v2 saved plans have no proof of which example evidence reached the
+    # planner. Do not import them; the durable v2 cache reuses verified plans.
+    plan=await SearchQueryPlanner().plan(brief,owner=flow.user_id,flow_id=flow.id,feedback=feedback)
     await cache.put(key,plan.model_dump(),ttl_seconds=86400);return plan,False

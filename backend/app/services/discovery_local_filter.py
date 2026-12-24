@@ -15,6 +15,10 @@ def filter_and_rank(rows,brief):
     topic=set(re.findall(r'\w{3,}',(brief.topic_description+' '+' '.join(brief.keywords)).casefold()))
     for order,(item,candidate) in enumerate(rows):
         meta=candidate.metadata_json or {};reason=metadata_rejection(candidate,brief)
+        # Also enforce the source restriction on cached and reserved metadata,
+        # before semantic checks or reuse of a previously passing file.
+        if not reason and brief.seed_channels and candidate.provider=='youtube' and candidate.channel_id not in brief.seed_channels:
+            reason='Канал не входит в выбранные источники'
         # A known non-gaming category needs actual videogame evidence. FIFA
         # alone also names the federation and real World Cup broadcasts.
         if not reason and set(brief.desired_content_types)=={'GAMEPLAY'} and meta.get('category') and str(meta['category'])!='20':

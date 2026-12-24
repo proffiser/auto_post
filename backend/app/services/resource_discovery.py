@@ -1,5 +1,5 @@
 """Bounded discovery: reserve first, two query families, one metadata batch, then an explicit stop."""
-import uuid
+import re,uuid
 from datetime import timedelta
 from sqlalchemy import select
 from app.core.config import settings
@@ -12,6 +12,63 @@ from app.services.resource_ledger import reserve,settle,lock
 from app.services.production_operations import admit_discovery,stop_and_report
 from app.services.autopilot_config import configuration,state,update_state
 from app.services.ai_policy import scoped_context,digest
+
+
+def search_negatives(brief,operation,context,*,plan=None,candidates=()):
+    """Keep the constraints of the current strategy across repair and reserve."""
+    groups=[brief.negative_keywords,getattr(plan,'negative_keywords',[])]
+    for data in [operation.metadata_json or {},*(item.data_json or {} for item,_ in candidates)]:
+        saved=data.get('searchConstraints') or {}
+        if saved.get('contextFingerprint')==context:groups.append(saved.get('negativeKeywords',[]))
+    words=[];seen=set()
+    for group in groups:
+        for value in group:
+            if not isinstance(value,str):continue
+            word=' '.join(value.replace('"','').split())
+            if word and word.casefold() not in seen:seen.add(word.casefold());words.append(word)
+    return words
+
+
+def search_constraints(brief,context,negative_keywords):
+    channels=list(dict.fromkeys(brief.seed_channels))
+    if any(not isinstance(channel,str) or not re.fullmatch(r'UC[A-Za-z0-9_-]{22}',channel) for channel in channels):
+        raise ResourceControlError('INVALID_SOURCE_CHANNEL','Выберите действительные YouTube-каналы источников.',status='NEEDS_ATTENTION')
+    return {'version':1,'contextFingerprint':context,'channelIds':channels,'negativeKeywords':negative_keywords}
+
+
+def search_request(base_query,channel_id,constraints):
+    base=normalize_query(base_query);query=base
+    # Keep whole exclusion clauses within YouTube's query limit. Every term,
+    # including those that do not fit, is still enforced on local metadata.
+    for word in constraints['negativeKeywords']:
+        clause=' -"'+normalize_query(word)+'"'
+        if len(query)+len(clause)<=500:query+=clause
+    request={'version':1,'baseQuery':base,'query':query,'channelId':channel_id,
+        'contextFingerprint':constraints['contextFingerprint'],'negativeKeywords':constraints['negativeKeywords']}
+    return {**request,'queryHash':digest(request)}
+
+
+def planned_requests(queries,constraints):
+    channels=constraints['channelIds']
+    return [search_request(query.query,channels[index%len(channels)] if channels else None,constraints)
+        for index,query in enumerate(queries)]
+
+
+def resume_requests(rows,constraints):
+    requests=[]
+    for row in rows:
+        saved=(row.metadata_json or {}).get('request') or {}
+        channel=saved.get('channelId')
+        allowed=channel in constraints['channelIds'] if constraints['channelIds'] else channel is None
+        previous_negatives=saved.get('negativeKeywords')
+        compatible=isinstance(previous_negatives,list) and all(isinstance(word,str) for word in previous_negatives)
+        compatible=compatible and set(word.casefold() for word in previous_negatives)<=set(word.casefold() for word in constraints['negativeKeywords'])
+        expected=search_request(row.normalized_query,channel,{**constraints,'negativeKeywords':previous_negatives}) if compatible else {}
+        if not allowed or not compatible or saved!=expected or row.query_hash!=expected['queryHash']:
+            raise ResourceControlError('SEARCH_CONTEXT_CHANGED',
+                'Сохранённые запросы не подтверждают текущие ограничения. Создайте новую попытку.',status='DEPENDENCY_BLOCKED')
+        requests.append(expected)
+    return requests
 
 
 async def discover(session,flow):
@@ -38,7 +95,9 @@ async def discover(session,flow):
 async def execute(session,flow,operation):
     from app.services.creative_search import brief_for
     from app.services.resource_reserve import available
+    from app.services.resource_search_context import search_context_fingerprint
     brief=brief_for(flow);cfg=configuration(flow)
+    context=search_context_fingerprint(flow)
     rows=await available(session,flow)
     if rows:
         candidates=[(item,candidate) for item,candidate,_ in rows]
@@ -55,62 +114,77 @@ async def execute(session,flow,operation):
     resuming=bool(operation.metadata_json.get('resumeExistingSearch'))
     event,_=await reserve(operation.id,'YOUTUBE_API','YOUTUBE',{} if resuming else {'search_cycles':1},dedup_key='search-cycle:'+str(run.id),method='DISCOVERY_CYCLE')
     from app.services.resource_search_cache import query_plan
-    if repairing:
+    if resuming:
+        saved=operation.metadata_json.get('searchConstraints') or {}
+        constraints=search_constraints(brief,context,search_negatives(brief,operation,context))
+        if saved!=constraints:
+            raise ResourceControlError('SEARCH_CONTEXT_CHANGED',
+                'Ограничения поиска изменились. Создайте новую попытку.',status='DEPENDENCY_BLOCKED')
+        prior_queries=list(await session.scalars(select(OperationQuery).where(OperationQuery.operation_id==operation.id,OperationQuery.status=='COMPLETED')))
+        requests=resume_requests(prior_queries,constraints)
+        plan_json=operation.metadata_json.get('searchPlan') or {}
+        cache_hit=True
+        operation.metadata_json={**operation.metadata_json,'resumeExistingSearch':False}
+    elif repairing:
+        if operation.metadata_json.get('repairedSearchContextFingerprint')!=context:
+            raise ResourceControlError('SEARCH_CONTEXT_CHANGED',
+                'Контекст исправленного плана изменился. Создайте новую попытку.',status='DEPENDENCY_BLOCKED')
         from app.schemas.creative_search import SearchQueryPlan
         plan=SearchQueryPlan.model_validate(operation.metadata_json['repairedPlan']);cache_hit=True
         plan=plan.model_copy(update={'queries':[q for q in plan.queries if q.query in operation.metadata_json['repairedQueries']]})
         operation.metadata_json={**operation.metadata_json,'repairAuthorized':False}
     else:plan,cache_hit=await query_plan(session,flow,brief)
-    await session.refresh(budget)
-    families=operation.metadata_json.get('repairFamilyLimit',settings.autocreative_query_families) if repairing else settings.autocreative_query_families
-    selected=enforce_search_budget(plan.queries,{**budget.limits_json,**budget.used_json})[:families]
-    if resuming:
-        prior_queries=list(await session.scalars(select(OperationQuery.normalized_query).where(OperationQuery.operation_id==operation.id,OperationQuery.status=='COMPLETED')))
-        selected=[q for q in plan.queries if normalize_query(q.query) in set(prior_queries)]
-        operation.metadata_json={**operation.metadata_json,'resumeExistingSearch':False}
-    run.plan_json={**plan.model_dump(),'executedQueries':[q.query for q in selected],
-        'discardedQueries':len(plan.queries)-len(selected),'planCacheHit':cache_hit}
+    if not resuming:
+        await session.refresh(budget)
+        families=operation.metadata_json.get('repairFamilyLimit',settings.autocreative_query_families) if repairing else settings.autocreative_query_families
+        selected=enforce_search_budget(plan.queries,{**budget.limits_json,**budget.used_json})[:families]
+        constraints=search_constraints(brief,context,search_negatives(brief,operation,context,plan=plan))
+        requests=planned_requests(selected,constraints)
+        plan_json=plan.model_dump()
+        operation.metadata_json={**operation.metadata_json,'searchConstraints':constraints,'searchPlan':plan_json}
+    run.plan_json={**plan_json,'executedQueries':[request['query'] for request in requests],
+        'executedSearches':requests,'discardedQueries':max(0,len(plan_json.get('queries',[]))-len(requests)),'planCacheHit':cache_hit}
     await session.commit()
-    if not selected:
+    if not requests:
         return await stop_search(session,flow,operation,run,'NO_PROGRESS','STOP_NO_NEW_QUERIES')
     from app.services.creative_mining_provider import YouTubeProvider,MiningProviderError
     from app.services.resource_search_cache import query_cache_key,result_get,result_put
     provider=YouTubeProvider(settings.youtube_api_key,operation_id=operation.id)
     ids=[];origins={};histories=[];errors=[]
-    for query in selected:
-        normalized=normalize_query(query.query)
+    for request in requests:
+        normalized=request['query'];channel=request['channelId'];query_hash=request['queryHash']
         await lock(session,'resource-query:'+str(operation.id))
-        prior=await session.scalar(select(OperationQuery).where(OperationQuery.operation_id==operation.id,OperationQuery.query_hash==digest(normalized)))
+        prior=await session.scalar(select(OperationQuery).where(OperationQuery.operation_id==operation.id,OperationQuery.query_hash==query_hash))
         if prior:
             if prior.status!='COMPLETED':
                 return await stop_search(session,flow,operation,run,'DEPENDENCY_BLOCKED','QUERY_OUTCOME_UNKNOWN')
             found=prior.metadata_json.get('ids',[])
             for reference in found:origins.setdefault(reference,[]).append(normalized)
             ids.extend(found);await session.commit();continue
-        row=OperationQuery(operation_id=operation.id,query_hash=digest(normalized),normalized_query=normalized)
+        row=OperationQuery(operation_id=operation.id,query_hash=query_hash,normalized_query=request['baseQuery'],metadata_json={'request':request})
         session.add(row);await session.commit()
-        query_event,_=await reserve(operation.id,'YOUTUBE_API','YOUTUBE',{'search_queries':1},dedup_key='query:'+digest(normalized),method='QUERY',query=normalized)
+        query_event,_=await reserve(operation.id,'YOUTUBE_API','YOUTUBE',{'search_queries':1},dedup_key='query:'+query_hash,method='QUERY',query=normalized)
         region=(flow.settings_json or {}).get('geo',['US'])[0]
         policy='creativeCommon' if cfg.strategy.source_policy=='OPEN_LICENSES' else None
-        key,ttl=query_cache_key(normalized,language=brief.language,region=region,freshness_hours=brief.freshness_hours,license_policy=policy)
+        key,ttl=query_cache_key(normalized,language=brief.language,region=region,freshness_hours=brief.freshness_hours,license_policy=policy,channel_id=channel)
         cached=await result_get(session,key)
         if cached is not None:
             found=cached.get('ids',[])
-            await reserve(operation.id,'YOUTUBE_API','YOUTUBE',{},dedup_key='search-cache:'+digest(normalized),provider='youtube',method='search.list',query=normalized,cache_hit=True)
+            await reserve(operation.id,'YOUTUBE_API','YOUTUBE',{},dedup_key='search-cache:'+query_hash,provider='youtube',method='search.list',query=normalized,cache_hit=True)
         else:
             history=MiningSearchRun(user_id=flow.user_id,provider='youtube',query=normalized[:150],
-                filters_json={'productionOperationId':str(operation.id),'fullQuery':normalized},status='processing')
+                filters_json={'productionOperationId':str(operation.id),'fullQuery':normalized,'channelId':channel,'baseQuery':request['baseQuery']},status='processing')
             session.add(history);await session.commit();histories.append(history)
             try:
                 found=await provider.search_ids(normalized,limit=settings.autocreative_results_per_family,
-                    language=brief.language,region=region,video_license=policy,
+                    language=brief.language,region=region,video_license=policy,channel_id=channel,
                     published_after=utcnow()-timedelta(hours=brief.freshness_hours) if brief.freshness_hours else None)
             except MiningProviderError as exc:
                 history.status='failed';history.error_code=exc.code;history.finished_at=utcnow();errors.append(exc.code)
                 await session.commit();break
             history.status='ready';history.results_found=len(found);history.finished_at=utcnow()
             await result_put(session,key,{'ids':found},ttl);await session.commit()
-        row.status='COMPLETED';row.metadata_json={'ids':found,'cacheHit':cached is not None}
+        row.status='COMPLETED';row.metadata_json={'ids':found,'cacheHit':cached is not None,'request':request}
         for reference in found:origins.setdefault(reference,[]).append(normalized)
         ids.extend(found);await session.commit()
         await settle(query_event,result_count=len(found),unique_result_count=len(set(found)))
@@ -167,7 +241,8 @@ async def execute(session,flow,operation):
                 rejected+=1;continue
             known.add(str(candidate.id))
         item=previous or await attach_idea(session,flow,candidate)
-        item.data_json={**item.data_json,'productionOperationId':str(operation.id),'foundByQueries':origins.get(candidate.provider_reference_id,[])}
+        item.data_json={**item.data_json,'productionOperationId':str(operation.id),'foundByQueries':origins.get(candidate.provider_reference_id,[]),
+            'searchConstraints':constraints}
         await remember(session,flow,candidate,operation_id=operation.id)
         candidates.append((item,candidate))
     prior=operation.metadata_json.get('collection',{})
@@ -189,7 +264,13 @@ async def stop_search(session,flow,operation,run,status,reason):
 async def process_candidates(session,flow,operation,candidates,brief,*,run=None,from_reserve=False):
     from app.services.discovery_local_filter import filter_and_rank
     from app.services.resource_reserve import remember
+    from app.services.resource_search_context import saved_search_feedback,search_context_fingerprint
     from collections import Counter
+    context=search_context_fingerprint(flow)
+    constraints=search_constraints(brief,context,search_negatives(brief,operation,context,candidates=candidates))
+    brief=brief.model_copy(update={'negative_keywords':constraints['negativeKeywords']})
+    operation.metadata_json={**operation.metadata_json,'searchConstraints':constraints}
+    for item,_ in candidates:item.data_json={**item.data_json,'searchConstraints':constraints}
     eligible,rejections=filter_and_rank(candidates,brief);reasons=Counter()
     by_item={item.id:candidate for item,candidate in candidates}
     for item,reason in rejections:
@@ -236,14 +317,15 @@ async def process_candidates(session,flow,operation,candidates,brief,*,run=None,
     for item,candidate in top:
         saved=item.data_json.get('semanticAnalysis') or {}
         try:
-            if saved.get('status')!='COMPLETED' or saved.get('briefHash')!=brief_hash(brief):raise ValueError('Stale semantic evidence')
+            if (saved.get('status')!='COMPLETED' or saved.get('briefHash')!=brief_hash(brief)
+                    or saved.get('contextFingerprint')!=context):raise ValueError('Stale semantic evidence')
             results[str(candidate.id)]=CandidateSemanticAnalysis.model_validate({key:saved[key] for key in CandidateSemanticAnalysis.model_fields})
         except (ValueError,KeyError,TypeError):pending.append((item,candidate))
-    if pending:results.update(await rank_batch(flow,brief,pending,[]))
+    if pending:results.update(await rank_batch(flow,brief,pending,saved_search_feedback(flow)))
     ranked=[]
     for item,candidate in top:
         result=results[str(candidate.id)]
-        item.data_json={**item.data_json,'semanticAnalysis':{**result.model_dump(),'status':'COMPLETED','briefHash':brief_hash(brief)},
+        item.data_json={**item.data_json,'semanticAnalysis':{**result.model_dump(),'status':'COMPLETED','briefHash':brief_hash(brief),'contextFingerprint':context},
             'productionOperationId':str(operation.id)}
         if semantic_passes(result,brief.relevance_threshold):ranked.append((item,candidate,result));item.stage='CHECKING'
         else:
