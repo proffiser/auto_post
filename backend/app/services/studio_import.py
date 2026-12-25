@@ -137,6 +137,35 @@ async def _progress(job_id: uuid.UUID, downloaded: int, total: int | None) -> bo
     return True
 
 
+async def _video_only_import(session, job: ImportJob) -> bool:
+    """Resolve current flow policy again for queued/retried external imports."""
+    metadata = job.source_metadata_json or {}
+    video_only = metadata.get("acquisitionMode") == "VIDEO_ONLY"
+    flow_id = metadata.get("creativeFlowId")
+    if not flow_id:
+        return video_only
+    try:
+        flow_id = uuid.UUID(str(flow_id))
+    except (TypeError, ValueError, AttributeError):
+        raise ImportDownloadError("SOURCE_FLOW_UNAVAILABLE", "Не удалось проверить поток исходника") from None
+    from app.db.auto_creative_models import CreativeFlow
+    flow = await session.scalar(select(CreativeFlow).where(
+        CreativeFlow.id == flow_id, CreativeFlow.user_id == job.user_id))
+    if flow is None:
+        raise ImportDownloadError("SOURCE_FLOW_UNAVAILABLE", "Поток исходника недоступен владельцу загрузки")
+    from app.services.autopilot_config import configuration, is_autopilot, state
+    if not is_autopilot(flow):
+        return video_only
+    try:
+        design = configuration(flow).design
+        if design is None:
+            from app.schemas.autopilot import CampaignProfile
+            design = CampaignProfile.model_validate(state(flow).get("campaignSnapshot") or {}).design
+        return video_only or design.preserve_original_audio is False
+    except (TypeError, ValueError, KeyError, AttributeError):
+        raise ImportDownloadError("SOURCE_AUDIO_POLICY_INVALID", "Не удалось проверить настройку звука исходника") from None
+
+
 async def run_import_job(job_id: str) -> None:
     identifier = uuid.UUID(job_id)
     async with _import_slot:
@@ -170,6 +199,17 @@ async def run_import_job(job_id: str) -> None:
             from app.services.resource_processing import operation_id as production_id,claim
             production=await production_id((job.source_metadata_json or {}).get('creativeFlowId'),
                 (job.source_metadata_json or {}).get('productionOperationId'),owner=job.user_id)
+            async with SessionMaker() as policy_session:
+                job = await policy_session.get(ImportJob, identifier)
+                if job is None or job.status == ImportStatus.cancelled:
+                    return
+                video_only = await _video_only_import(policy_session, job)
+                if video_only:
+                    job.source_metadata_json = {**(job.source_metadata_json or {}), "acquisitionMode": "VIDEO_ONLY"}
+                    await policy_session.commit()
+            if video_only and provider != "youtube":
+                raise ImportDownloadError("VIDEO_ONLY_SOURCE_UNSUPPORTED",
+                    "Для этого источника нельзя гарантировать получение отдельной видеодорожки без аудио")
             if production:
                 resource_event,admitted=await claim(production,'SOURCE_DOWNLOAD',{
                     'downloads':1,'download_bytes':min(settings.max_upload_mb,settings.max_import_mb)*1024*1024},
@@ -181,9 +221,12 @@ async def run_import_job(job_id: str) -> None:
                 from app.services.youtube_source_connection import for_owner
                 async with SessionMaker() as source_session:
                     connection = await for_owner(source_session, user_id)
+                download_options = {"video_only": True} if video_only else {}
                 if connection is not None:
+                    download_options["connection"] = connection
+                if download_options:
                     from functools import partial
-                    download = partial(download_youtube, connection=connection)
+                    download = partial(download_youtube, **download_options)
             else:
                 download = download_url
             transfer = asyncio.create_task(asyncio.to_thread(download, source_url, temp, cancelled, on_progress))
@@ -208,6 +251,12 @@ async def run_import_job(job_id: str) -> None:
             filename = result["filename"]
             family = result["family"]
             details = await media_details(temp, filename, family)
+            if video_only:
+                metadata = details["metadata_json"]
+                if (family != "video" or metadata.get("audioStreams") != 0
+                        or metadata.get("audioCodec") not in {None, "", "none"}):
+                    raise ImportDownloadError("VIDEO_ONLY_VALIDATION_FAILED", "Полученный файл не подтверждён как видео без аудиодорожки")
+                details["metadata_json"] = {**metadata, "acquisitionMode": "VIDEO_ONLY", "originalAudioAcquired": False}
             if family == "video" and options["scenes"]:
                 details["metadata_json"]["sceneDetectionStatus"] = "processing"
             quarantined=bool((job.source_metadata_json or {}).get('quarantine'))
@@ -250,6 +299,8 @@ async def run_import_job(job_id: str) -> None:
                     job.original_filename = filename
                     job.source_metadata_json = {**(job.source_metadata_json or {}),
                                                 "host": result["host"], "contentType": result["contentType"]}
+                    if video_only:
+                        job.source_metadata_json = {**job.source_metadata_json, "originalAudioAcquired": False}
                     job.status = ImportStatus.ready
                     job.finished_at = utcnow()
                     await session.commit()

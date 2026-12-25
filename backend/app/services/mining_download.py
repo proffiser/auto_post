@@ -23,6 +23,30 @@ YOUTUBE_SOURCE_FORMAT = (
     "bv*[width<=?1920][height<=1920][ext=mp4]+ba[ext=m4a]/b[width<=?1920][height<=1920][ext=mp4]/b[width<=?1920][height<=1920]"
 )
 
+# A muted render must not require acquiring the original audio first. Every
+# alternative is video-only; there is deliberately no merged/audio fallback.
+# An explicit acodec check also excludes formats whose audio codec is unknown.
+YOUTUBE_VIDEO_ONLY_FORMAT = (
+    "bv[acodec=none][width<=?1920][height<=1920][fps<=30][vcodec^=avc1][ext=mp4]/"
+    "bv[acodec=none][width<=?1920][height<=1920][vcodec^=avc1][ext=mp4]/"
+    "bv[acodec=none][width<=?1920][height<=1920][ext=mp4]/"
+    "bv[acodec=none][width<=?1920][height<=1920]"
+)
+
+
+def _is_video_only_format(info: dict) -> bool:
+    """Require explicit audio absence before yt-dlp can select or probe media."""
+    if not isinstance(info, dict):
+        return False
+    video_codec = info.get("vcodec")
+    return (
+        info.get("acodec") == "none"
+        and isinstance(video_codec, str)
+        and video_codec not in {"", "none", "unknown"}
+        and not info.get("has_drm")
+        and not info.get("requested_formats")
+    )
+
 
 class _QuietLogger:
     def debug(self, _message): pass
@@ -45,7 +69,8 @@ def _source_proxy(configured: SecretStr | None = None) -> SecretStr | None:
     return SecretStr(value)
 
 
-def download_youtube(url: str, target: Path, cancelled: threading.Event, on_progress, *, connection=None) -> dict:
+def download_youtube(url: str, target: Path, cancelled: threading.Event, on_progress, *,
+                     connection=None, video_only: bool = False) -> dict:
     from yt_dlp import YoutubeDL
     from yt_dlp.utils import DownloadError
 
@@ -77,11 +102,25 @@ def download_youtube(url: str, target: Path, cancelled: threading.Event, on_prog
             raise ImportDownloadError("LIVE_UNSUPPORTED", "Выберите завершённое видео вместо трансляции")
         if (info.get("duration") or 0) > settings.import_max_duration_sec:
             raise ImportDownloadError("VIDEO_TOO_LONG", "Видео превышает лимит длительности")
+        if video_only:
+            formats = info.get("formats")
+            if formats is not None:
+                # This callback runs before format selection. Remove unsafe or
+                # ambiguous entries before yt-dlp can test their media URLs.
+                info["formats"] = [item for item in formats if _is_video_only_format(item)]
+                available = bool(info["formats"])
+            else:
+                # Initial metadata can be incomplete. The selected full entry
+                # must still explicitly identify a separate video stream.
+                available = bool(incomplete) or _is_video_only_format(info)
+            if not available:
+                raise ImportDownloadError("YOUTUBE_VIDEO_ONLY_UNAVAILABLE",
+                    "У этого источника нет доступного отдельного видеопотока без аудио")
         return None
 
     with tempfile.TemporaryDirectory(prefix="youtube-", dir=target.parent) as directory:
         options = {
-            "format": YOUTUBE_SOURCE_FORMAT,
+            "format": YOUTUBE_VIDEO_ONLY_FORMAT if video_only else YOUTUBE_SOURCE_FORMAT,
             "outtmpl": str(Path(directory) / "video.%(ext)s"),
             "merge_output_format": "mp4", "noplaylist": True,
             "socket_timeout": 15, "retries": 2, "fragment_retries": 2,
@@ -90,6 +129,9 @@ def download_youtube(url: str, target: Path, cancelled: threading.Event, on_prog
             "js_runtimes": {"node": {}}, "cachedir": False,
             "quiet": True, "no_warnings": True, "logger": _QuietLogger(),
         }
+        if video_only:
+            # Do not let format availability checks fetch an unselected stream.
+            options["check_formats"] = False
         if source_proxy:options['proxy']=source_proxy.get_secret_value()
         if connection is not None:
             options['cookiesfrombrowser']=('chrome',str(connection.browser_profile),None,None)
@@ -113,6 +155,10 @@ def download_youtube(url: str, target: Path, cancelled: threading.Event, on_prog
                     'YouTube временно ограничил автоматическое получение файлов. Попробуем позже или возьмём доступный исходник') from None
             if "sign in" in message or "confirm your age" in message or "private video" in message:
                 raise ImportDownloadError("YOUTUBE_AUTH_REQUIRED", "YouTube требует авторизацию для этого видео") from None
+            if video_only and any(marker in message for marker in (
+                    'requested format is not available', 'no suitable formats', 'only images are available')):
+                raise ImportDownloadError("YOUTUBE_VIDEO_ONLY_UNAVAILABLE",
+                    "У этого источника нет доступного отдельного видеопотока без аудио") from None
             raise ImportDownloadError("YOUTUBE_DOWNLOAD_FAILED", "Не удалось скачать видео с YouTube. Повторите попытку или выберите другой ролик") from None
         except ImportDownloadError:raise
         except Exception:

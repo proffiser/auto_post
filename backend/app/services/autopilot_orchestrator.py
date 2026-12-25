@@ -392,7 +392,7 @@ async def job_failed(session,flow,job,item,message,*,retry_after=None):
             await stop_and_report(session,flow,operation,'NEEDS_ATTENTION','ALL_PLANNERS_FAILED',
                 'Локальные способы монтажа не дали готового ролика. Исходник и анализ сохранены; новый поиск остановлен.')
         return
-    if resource_control() and job.operation_id and (job.error_code in {'INSUFFICIENT_SPACE','WORKER_INTERRUPTED','FFMPEG_NOT_FOUND',
+    if resource_control() and getattr(job,'operation_id',None) and (job.error_code in {'INSUFFICIENT_SPACE','WORKER_INTERRUPTED','FFMPEG_NOT_FOUND',
             'DOWNLOADER_UNAVAILABLE','RESOURCE_BUDGET_EXHAUSTED','OPERATION_DEADLINE_EXCEEDED'}):
         from app.db.resource_models import AutoCreativeProductionOperation as Operation
         from app.services.production_operations import stop_and_report
@@ -442,7 +442,9 @@ async def job_failed(session,flow,job,item,message,*,retry_after=None):
                 'VIDEO_GATE_REJECTED','YOUTUBE_PROVIDER_CHALLENGE','YOUTUBE_AUTH_REQUIRED','VIDEO_TOO_LONG',
                 'LIVE_UNSUPPORTED','FILE_TOO_LARGE','INVALID_MEDIA','SOURCE_TOO_SHORT','SOURCE_NOT_SELECTED',
                 'SOURCE_PROXY_INVALID','SOURCE_PROXY_UNAVAILABLE','AI_REQUEST_REJECTED',
-                'YOUTUBE_SOURCE_SESSION_UNAVAILABLE','YOUTUBE_SOURCE_SESSION_EXPIRED'}
+                'YOUTUBE_SOURCE_SESSION_UNAVAILABLE','YOUTUBE_SOURCE_SESSION_EXPIRED',
+                'YOUTUBE_VIDEO_ONLY_UNAVAILABLE','VIDEO_ONLY_SOURCE_UNSUPPORTED','VIDEO_ONLY_VALIDATION_FAILED',
+                'SOURCE_FLOW_UNAVAILABLE','SOURCE_AUDIO_POLICY_INVALID'}
             item.data_json={**item.data_json,'autopilotSourceAttempts':attempts,
                 'autopilotRetryAt':(utcnow()+timedelta(seconds=max(60*2**attempts,wait_seconds))).isoformat() if retry else None}
             item.stage='NEEDS_ATTENTION' if retry or blocked_ai else 'SKIPPED'
