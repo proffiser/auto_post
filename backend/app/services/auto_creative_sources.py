@@ -24,6 +24,16 @@ def rights(candidate):
     return meta.get("rightsStatus") or (candidate.usage_type if candidate.usage_type in DIRECT_RIGHTS else "UNKNOWN")
 
 
+def import_matches_flow(job,flow,candidate):
+    """Only this flow's actual provider import may resume external acquisition."""
+    metadata=job.source_metadata_json or {}
+    if (job.user_id!=flow.user_id or job.source_url!=candidate.url
+            or metadata.get('creativeFlowId')!=str(flow.id) or metadata.get('retainedAssetOnly')):
+        return False
+    return (candidate.provider=='youtube' and job.source_type==ImportSourceType.external_provider and job.provider=='youtube'
+        or candidate.provider=='manual' and job.source_type==ImportSourceType.direct_url and not job.provider)
+
+
 async def cached_import_asset(session,owner,url):
     """Retained bytes are reusable even when an old import attempt later failed."""
     rows=(await session.execute(select(ImportJob,MediaAsset).join(MediaAsset,MediaAsset.id==ImportJob.media_asset_id)
@@ -137,6 +147,8 @@ async def request_creation(session, flow, item, payload, owner):
             gate and gate.status in {'PASS','WARN'} and gate.asset_id and gate.import_job_id==op.import_job_id):
         broken_import = await session.get(ImportJob, op.import_job_id)
         if broken_import and broken_import.status == ImportStatus.ready:
+            if not import_matches_flow(broken_import,flow,candidate):
+                raise Invalid("Сохранённый файл нельзя превратить в новую внешнюю загрузку. Повторно выберите или загрузите локальный исходник", "SOURCE_FILE_INVALID")
             broken_import.status = ImportStatus.queued; broken_import.media_asset_id = None
             broken_import.progress = None; broken_import.finished_at = None
     op.status = "QUEUED"; op.error_code = None; op.error_message = None; op.finished_at = None
@@ -189,15 +201,18 @@ async def prepare_download(session, flow, item):
                 # Internal storage/user fallback still enters the SAME importer
                 # completion path; no extra download or manual upload is needed.
                 imported=ImportJob(user_id=flow.user_id,source_type=ImportSourceType.direct_url,source_url=candidate.url,
-                    status=ImportStatus.ready,media_asset_id=gate.asset_id,source_metadata_json={'videoGateId':str(gate.id)})
-                session.add(imported);await session.flush();op.import_job_id=imported.id
+                    status=ImportStatus.ready,media_asset_id=gate.asset_id,source_metadata_json={'videoGateId':str(gate.id),
+                        'creativeFlowId':str(flow.id),'referenceId':str(candidate.id),'retainedAssetOnly':True})
+                session.add(imported);await session.flush();op.import_job_id=imported.id;gate.import_job_id=imported.id
             op.status='DOWNLOADING';await session.commit();await advance_download(session,flow,item);return
     op.attempt += 1; op.started_at = utcnow(); op.status = "RESOLVING_SOURCE"
-    # Reuse any import for this exact owned candidate or canonical URL, including
-    # an old reference download after the explicit, audited rights confirmation.
+    # Saved files remain reusable. Pending/retried acquisition must retain this
+    # flow's policy and must not take over another flow's or Studio's import.
     previous = await session.scalar(select(ImportJob).where(
         ImportJob.user_id == flow.user_id, ImportJob.source_url == candidate.url,
         ImportJob.status != ImportStatus.cancelled).order_by(ImportJob.created_at.desc()).limit(1))
+    if previous and previous.status!=ImportStatus.ready and not import_matches_flow(previous,flow,candidate):
+        previous=None
     if previous and previous.status == ImportStatus.failed:
         previous.status = ImportStatus.queued; previous.error_code = None; previous.error_message = None
         previous.progress = None; previous.finished_at = None

@@ -357,7 +357,7 @@ async def acquire_for_gate(session,flow,item):
         session.add(asset);await session.flush();gate.asset_id=asset.id;gate.status='ACQUIRED'
         c.metadata_json={**c.metadata_json,'rightsStatus':'OWNED'}
     else:
-        from app.services.auto_creative_sources import cached_import_asset
+        from app.services.auto_creative_sources import cached_import_asset,import_matches_flow
         cached=await cached_import_asset(session,flow.user_id,c.url)
         if cached:
             imported,asset=cached
@@ -365,6 +365,8 @@ async def acquire_for_gate(session,flow,item):
             await session.commit();return
         previous=await session.scalar(select(ImportJob).where(ImportJob.user_id==flow.user_id,ImportJob.source_url==c.url,
             ImportJob.status.not_in([ImportStatus.failed,ImportStatus.cancelled])).order_by(ImportJob.created_at.desc()).limit(1))
+        if previous and previous.status!=ImportStatus.ready and not import_matches_flow(previous,flow,c):
+            previous=None
         if previous and previous.status==ImportStatus.ready:
             cached_asset=await session.get(MediaAsset,previous.media_asset_id) if previous.media_asset_id else None
             if (not cached_asset or cached_asset.status!=StudioAssetStatus.ready
@@ -378,7 +380,7 @@ async def acquire_for_gate(session,flow,item):
             session.add(previous);await session.flush()
         gate.import_job_id=previous.id;gate.status='ACQUIRING'
         from app.services.production_operations import enabled
-        if enabled():
+        if enabled() and previous.status!=ImportStatus.ready:
             previous.source_metadata_json={**previous.source_metadata_json,
                 'productionOperationId':(flow.settings_json or {}).get('autopilot',{}).get('productionOperationId')}
     await session.commit()
