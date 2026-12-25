@@ -7,8 +7,12 @@ from app.services.resource_ledger import utc
 from app.services.autopilot_config import configuration,strategy_hash
 
 
+def _channel_matches(candidate,channels):
+    return candidate.provider!='youtube' or not channels or candidate.channel_id in channels
+
+
 async def available(session,flow,limit=60):
-    version=strategy_hash(configuration(flow));rows=[]
+    cfg=configuration(flow);version=strategy_hash(cfg);channels=set(cfg.strategy.source_channel_ids);rows=[]
     reserves=list(await session.scalars(select(CandidateReserve).where(CandidateReserve.flow_id==flow.id,
         CandidateReserve.status.in_(['AVAILABLE','RESERVED'])).order_by(
         CandidateReserve.video_gate_status.desc().nullslast(),CandidateReserve.semantic_score.desc().nullslast()).limit(limit)))
@@ -17,8 +21,11 @@ async def available(session,flow,limit=60):
         if row.metadata_json.get('strategyVersion')!=version:row.status='INVALIDATED';continue
         candidate=await session.get(CreativeCandidate,row.candidate_id)
         item=await session.scalar(select(FlowItem).where(FlowItem.creative_flow_id==flow.id,FlowItem.candidate_id==row.candidate_id,FlowItem.kind=='IDEA'))
-        if not candidate or candidate.user_id!=flow.user_id or not item or item.stage in {'SKIPPED','REJECTED'} or item.data_json.get('feedbackRejected'):
+        if (not candidate or candidate.user_id!=flow.user_id or not item or item.stage in {'SKIPPED','REJECTED'}
+                or item.data_json.get('feedbackRejected') or item.data_json.get('configurationSuperseded')):
             row.status='INVALIDATED';continue
+        if not _channel_matches(candidate,channels):
+            row.status='INVALIDATED';row.metadata_json={**row.metadata_json,'reason':'SOURCE_CHANNEL_MISMATCH'};continue
         if item.source_id or item.analysis_job_id or item.stage in {'SELECTED','DOWNLOADING','CREATING','PUBLISHED'}:
             row.status='USED';row.used_at=row.used_at or utcnow();continue
         rows.append((item,candidate,row))
@@ -30,6 +37,9 @@ async def available(session,flow,limit=60):
         if item.data_json.get('feedbackRejected') or item.data_json.get('configurationSuperseded'):continue
         candidate=await session.get(CreativeCandidate,item.candidate_id)
         if not candidate or candidate.user_id!=flow.user_id or candidate.provider=='internal':continue
+        # A current strategy stamp is not evidence that an old result matches
+        # its selected channels. Discard it before counting reserve coverage.
+        if not _channel_matches(candidate,channels):continue
         reserve=await session.scalar(select(CandidateReserve).where(CandidateReserve.flow_id==flow.id,CandidateReserve.candidate_id==candidate.id))
         if reserve:continue
         reserve=CandidateReserve(flow_id=flow.id,candidate_id=candidate.id,status='AVAILABLE',
