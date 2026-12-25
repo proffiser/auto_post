@@ -1,10 +1,11 @@
-"""Offline understanding payload tests; actual models/functions, no AI or SQL."""
+"""Offline understanding/confirmation tests; actual models/functions, no AI or SQL."""
 import ast
 import json
 import types
 import unittest
 import uuid
 from copy import deepcopy
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 from unittest.mock import AsyncMock, patch
@@ -37,8 +38,17 @@ class Conflict(Exception):
         self.code = code
 
 
+class Invalid(Conflict):
+    pass
+
+
 class SourceDocument:
-    def __init__(self, data): self.data = deepcopy(data)
+    def __init__(self, data):
+        self.data = deepcopy(data)
+        self.source_asset_ids = self.data.get("sourceAssetIds", [])
+        self.source_channel_ids = self.data.get("sourceChannelIds", [])
+        self.source_policy = self.data.get("sourcePolicy", "EXPLICIT_SOURCES")
+        self.source_rights_confirmed = self.data.get("sourceRightsConfirmed", False)
     def model_dump(self, **kwargs): return deepcopy(self.data)
 
 
@@ -66,7 +76,7 @@ class UnderstandingOutputDesignTests(unittest.IsolatedAsyncioTestCase):
                 "interpretation": {"excluded": ["OLD_MUSIC_BAN"]},
                 "contentFeedback": [{"comment": "OLD_SOUND_FEEDBACK"}]})
         self.original_campaign = deepcopy(self.flow.saved["campaignSnapshot"])
-        self.session = types.SimpleNamespace(refresh=AsyncMock())
+        self.session = types.SimpleNamespace(refresh=AsyncMock(), flush=AsyncMock())
         self.examples = [{"type": "POSITIVE_EXAMPLE", "title": "Penalty gameplay", "basis": "METADATA_ONLY"}]
         self.saved_updates = []
 
@@ -76,11 +86,11 @@ class UnderstandingOutputDesignTests(unittest.IsolatedAsyncioTestCase):
 
         self.namespace = {"__name__": __name__, "BaseModel": BaseModel, "ConfigDict": ConfigDict, "Field": Field,
             "CampaignProfile": self.Campaign, "DesignProfile": self.Design, "deepcopy": deepcopy,
-            "Conflict": Conflict, "require_enabled": lambda: None,
+            "Conflict": Conflict, "Invalid": Invalid, "utcnow": lambda: datetime.now(UTC), "require_enabled": lambda: None,
             "configuration": lambda flow: flow.configuration, "state": lambda flow: flow.saved,
             "strategy_hash": lambda cfg: json.dumps(cfg.strategy.model_dump(), sort_keys=True), "update_state": update_state}
         load_definitions(BACKEND / "app/services/autopilot_service.py",
-            {"StrategyInterpretation", "_interpretation_context", "understand"}, self.namespace)
+            {"StrategyInterpretation", "_interpretation_context", "understand", "confirm"}, self.namespace)
         response = self.namespace["StrategyInterpretation"](summary="Точное демо игры Penalty Shoot-out Street",
             suitable=["Демонстрационный игровой процесс"], excluded=["FIFA"], visual_style="Без исходного звука и добавленной музыки", clarification=[])
         self.ask = AsyncMock(return_value=response)
@@ -161,6 +171,65 @@ class UnderstandingOutputDesignTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(self.payload()["campaign"]["forbiddenClaims"], [])
                 self.assertEqual(self.saved_updates, [])
                 self.assertEqual(self.flow.saved["interpretation"], {"excluded": ["OLD_MUSIC_BAN"]})
+
+    async def test_empty_clarifications_allow_confirmation_without_granting_source_rights(self):
+        self.cfg.strategy = SourceDocument({**self.source, "sourcePolicy": "EXPLICIT_SOURCES",
+            "sourceAssetIds": [], "sourceRightsConfirmed": False})
+        result = await self.namespace["understand"](self.session, self.flow)
+        self.assertEqual(result.clarification, [])
+        self.assertIsNone(self.flow.saved["confirmedStrategyHash"])
+        fingerprint = self.namespace["strategy_hash"](self.cfg)
+
+        await self.namespace["confirm"](self.session, self.flow, fingerprint)
+
+        self.assertEqual(self.flow.saved["confirmedStrategyHash"], fingerprint)
+        self.assertEqual(self.flow.saved["confirmedBy"], str(self.flow.user_id))
+        self.assertEqual(self.flow.saved["interpretation"]["clarification"], [])
+        self.assertIs(self.cfg.strategy.source_rights_confirmed, False)
+        self.assertEqual(self.cfg.strategy.source_channel_ids, [])
+        self.assertEqual(self.cfg.strategy.source_asset_ids, [])
+        self.session.flush.assert_awaited_once()
+
+    async def test_nonempty_clarifications_remain_unchanged_and_block_confirmation(self):
+        for clarification in (["Какую из двух разных игр нужно искать?"],
+                ["Требуется законченный эпизод длительностью 15–30 секунд без звука."]):
+            with self.subTest(clarification=clarification):
+                self.ask.return_value = self.ask.return_value.model_copy(update={"clarification": clarification})
+                result = await self.namespace["understand"](self.session, self.flow)
+                self.assertEqual(result.clarification, clarification)
+                self.assertEqual(self.flow.saved["interpretation"]["clarification"], clarification)
+                fingerprint = self.namespace["strategy_hash"](self.cfg)
+                with self.assertRaises(Invalid) as caught:
+                    await self.namespace["confirm"](self.session, self.flow, fingerprint)
+                self.assertEqual(caught.exception.code, "STRATEGY_CLARIFICATION_REQUIRED")
+                self.assertIsNone(self.flow.saved["confirmedStrategyHash"])
+                self.session.flush.assert_not_awaited()
+
+    async def test_empty_clarifications_do_not_bypass_selected_source_rights(self):
+        for selected in ({"sourceChannelIds": ["UC" + "a" * 22]},
+                {"sourceAssetIds": [str(uuid.uuid4())]}):
+            with self.subTest(selected=selected):
+                self.cfg.strategy = SourceDocument({**self.source, "sourcePolicy": "EXPLICIT_SOURCES",
+                    "sourceRightsConfirmed": False, **selected})
+                await self.namespace["understand"](self.session, self.flow)
+                fingerprint = self.namespace["strategy_hash"](self.cfg)
+                with self.assertRaises(Invalid) as caught:
+                    await self.namespace["confirm"](self.session, self.flow, fingerprint)
+                self.assertEqual(caught.exception.code, "SOURCE_RIGHTS_REQUIRED")
+                self.assertIsNone(self.flow.saved["confirmedStrategyHash"])
+                self.session.flush.assert_not_awaited()
+
+    async def test_empty_clarifications_do_not_allow_confirmation_of_changed_topic(self):
+        await self.namespace["understand"](self.session, self.flow)
+        fingerprint = self.namespace["strategy_hash"](self.cfg)
+        self.cfg.strategy = SourceDocument({**self.source, "topicDescription": "A different game"})
+
+        with self.assertRaises(Conflict) as caught:
+            await self.namespace["confirm"](self.session, self.flow, fingerprint)
+
+        self.assertEqual(caught.exception.code, "STRATEGY_STALE")
+        self.assertIsNone(self.flow.saved["confirmedStrategyHash"])
+        self.session.flush.assert_not_awaited()
 
 
 if __name__ == "__main__":
